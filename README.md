@@ -38,7 +38,8 @@
 4. **사용자 인증 정보 → OAuth 클라이언트 ID 만들기 → 웹 애플리케이션**
    - 승인된 JavaScript 원본:
      - `https://wlgktlf156-max.github.io`
-   - 승인된 리디렉션 URI: 필요 없음(토큰 방식, 팝업 사용)
+   - 승인된 리디렉션 URI (아이폰 홈 화면 앱에서 쓰는 대체 로그인 경로):
+     - `https://wlgktlf156-max.github.io/today-board/`
 5. 발급된 클라이언트 ID를 `config.js`의 `clientId`에 넣고 커밋·푸시합니다.
 
 ```js
@@ -56,3 +57,7 @@ window.TODAY_BOARD_CONFIG = {
 - 저장: 변경 즉시 `localStorage` → 1.2초 뒤 드라이브로 푸시, 앱을 열 때 드라이브와 병합
 - 병합: 항목(할 일·일정 체크)마다 갱신 시각이 최신인 쪽이 이깁니다. 삭제는 tombstone으로 전파됩니다.
 - 접근 토큰은 메모리에만 두고, 만료되면 조용히 재발급합니다.
+- 아이폰 홈 화면 앱(standalone)에서는 팝업 로그인이 막히는 경우가 있어, 실패하면 자동으로
+  페이지 이동(redirect) 방식으로 다시 시도합니다. 그때 위의 리디렉션 URI가 필요합니다.
+  (그래서 홈 화면 앱에서는 로그인 확인 화면이 한 번 더 나올 수 있습니다.)
+- GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js` 수정은 최대 10분 뒤 반영될 수 있습니다.
