@@ -963,7 +963,14 @@
 
   $("signInBtn").addEventListener("click", function () {
     var btn = $("signInBtn");
+    if (btn.disabled) return;
     btn.disabled = true;
+    /* 팝업을 그냥 닫으면 GIS가 콜백을 주지 않아 버튼이 잠긴 채 남을 수 있어,
+       창으로 돌아오면 다시 누를 수 있게 풀어 줍니다. */
+    var release = function () {
+      setTimeout(function () { btn.disabled = false; }, 900);
+    };
+    window.addEventListener("focus", release, { once: true });
     requestToken().then(function (r) {
       btn.disabled = false;
       onConnected(r.allScopes);
