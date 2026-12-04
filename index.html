@@ -133,6 +133,31 @@
     font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}
   .mini:active{background:var(--accent-soft);border-color:var(--accent-soft)}
 
+  /* 확인 필요 (피클이 올린 질문) */
+  .ask{margin:0 0 14px;background:var(--card);border:1px solid var(--accent);border-radius:18px;
+    padding:13px 16px 6px;box-shadow:var(--shadow)}
+  .ask .card-head{margin-bottom:0}
+  .ask .card-head h2{color:var(--accent)}
+  .ask .count{color:var(--accent);background:var(--accent-soft)}
+  .ask-item{padding:11px 1px 13px;border-top:1px solid var(--line)}
+  .ask-item:first-child{border-top:0;padding-top:9px}
+  .ask-title{font-size:15px;font-weight:600;line-height:1.45;word-break:keep-all;overflow-wrap:anywhere}
+  .ask-prompt{margin-top:3px;font-size:13.5px;color:var(--sub);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+  .ask-opts{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+  .ask-opts .opt{height:34px;max-width:100%;padding:0 13px;border-radius:99px;border:1px solid var(--accent);
+    background:var(--accent-soft);color:var(--accent);font:inherit;font-size:13px;font-weight:600;
+    cursor:pointer;-webkit-tap-highlight-color:transparent;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ask-opts .opt:active{background:var(--accent);color:#fff}
+  .ask-form{display:flex;gap:7px;margin-top:8px}
+  .ask-form input{flex:1;min-width:0;height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--bg);color:var(--ink);font:inherit;font-size:14px;outline:none;-webkit-appearance:none}
+  .ask-form input:focus{border-color:var(--accent)}
+  .ask-form input::placeholder{color:var(--faint)}
+  .ask-form button{flex:0 0 auto;height:36px;padding:0 14px;border-radius:10px;border:1px solid var(--accent);
+    background:var(--accent);color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;
+    -webkit-tap-highlight-color:transparent}
+  .ask-form button:active{opacity:.85}
+
   /* bottom dock */
   .dock{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:center;
     padding:14px 16px calc(16px + env(safe-area-inset-bottom));pointer-events:none;
@@ -208,6 +233,11 @@
     </form>
   </section>
   <p class="capture-tip" id="captureTip">Enter로 바로 담기 · 줄바꿈은 Shift+Enter</p>
+
+  <section class="ask" id="askCard" hidden>
+    <div class="card-head"><h2>확인 필요</h2><span class="count" id="askCount">0</span></div>
+    <div class="list" id="askList"></div>
+  </section>
 
   <main class="grid">
     <section class="card">

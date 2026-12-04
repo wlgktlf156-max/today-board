@@ -130,13 +130,18 @@
      { "updatedAt": "ISO",
        "inbox": [ { "id": "uuid", "text": "...", "createdAt": "ISO", "processedAt": null } ],
        "done":  [ { "id": "...", "text": "...", "createdAt": "ISO", "processedAt": "ISO" } ],
-       "calDone": { "YYYY-MM-DD": { "<eventId>": { "done": true, "updatedAt": "ISO" } } } }
+       "calDone": { "YYYY-MM-DD": { "<eventId>": { "done": true, "updatedAt": "ISO" } } },
+       "questions": [ { "id": "uuid", "inboxId": "원본 inbox id 또는 null", "text": "병원 가기",
+                        "prompt": "며칠 일정으로 잡을까요?", "options": ["내일", "이번 주말"],
+                        "answer": null, "createdAt": "ISO", "answeredAt": null } ] }
 
      · 앱은 inbox 에 담고, 지우면 inbox 에서 뺍니다.
+     · questions 는 피클이 올린 「확인 필요」 질문입니다. answer 가 null 이면 답변 대기,
+       답을 저장하면 answer·answeredAt 이 채워지고 피클이 읽어 간 뒤 원격에서 지웁니다.
      · processedAt 이 찬 항목(피클이 처리한 것)은 화면에서 숨기고, 저장할 때 되살리지 않습니다.
      ============================================================ */
 
-  var db = { updatedAt: 0, inbox: [], done: [], calDone: {} };
+  var db = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [] };
   var today = kstToday();
 
   function normItem(raw) {
@@ -152,9 +157,33 @@
     };
   }
 
+  /* 확인 필요(questions) 한 건 */
+  function normQuestion(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var text = String(raw.text == null ? "" : raw.text).trim();
+    var prompt = String(raw.prompt == null ? "" : raw.prompt).trim();
+    if (!text && !prompt) return null;
+    var options = [];
+    (Array.isArray(raw.options) ? raw.options : []).forEach(function (o) {
+      var s = String(o == null ? "" : o).trim();
+      if (s && options.indexOf(s) === -1) options.push(s);
+    });
+    var answer = raw.answer == null ? "" : String(raw.answer).trim();
+    return {
+      id: String(raw.id || "").trim() || newId(),
+      inboxId: raw.inboxId ? String(raw.inboxId) : null,
+      text: text,
+      prompt: prompt,
+      options: options,
+      answer: answer || null,
+      createdAt: toMs(raw.createdAt) || 0,
+      answeredAt: answer ? (toMs(raw.answeredAt) || 0) : 0
+    };
+  }
+
   /* 예전 형식(할 일 목록: days{...} 또는 todos[]) → 수집함으로 옮겨 담기 */
   function fromLegacy(raw) {
-    var out = { updatedAt: raw.updatedAt || 0, inbox: [], done: [], calDone: {} };
+    var out = { updatedAt: raw.updatedAt || 0, inbox: [], done: [], calDone: {}, questions: [] };
 
     if (Array.isArray(raw.todos)) {
       raw.todos.forEach(function (t) {
@@ -191,7 +220,7 @@
   }
 
   function normalizeDb(raw) {
-    var out = { updatedAt: 0, inbox: [], done: [], calDone: {} };
+    var out = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [] };
     if (!raw || typeof raw !== "object") return out;
 
     if (!Array.isArray(raw.inbox) && (Array.isArray(raw.todos) || (raw.days && typeof raw.days === "object"))) {
@@ -213,6 +242,14 @@
       seen[t.id] = 1;
       if (!t.processedAt) t.processedAt = t.createdAt;
       out.done.push(t);
+    });
+
+    var seenQ = {};
+    (Array.isArray(raw.questions) ? raw.questions : []).forEach(function (it) {
+      var q = normQuestion(it);
+      if (!q || seenQ[q.id]) return;
+      seenQ[q.id] = 1;
+      out.questions.push(q);
     });
 
     var cd = (raw.calDone && typeof raw.calDone === "object") ? raw.calDone : {};
@@ -261,11 +298,24 @@
       });
       if (Object.keys(m).length) calDone[d] = m;
     });
+    function question(q) {
+      return {
+        id: q.id,
+        inboxId: q.inboxId || null,
+        text: q.text,
+        prompt: q.prompt,
+        options: (q.options || []).slice(),
+        answer: q.answer ? q.answer : null,
+        createdAt: iso(q.createdAt) || iso(Date.now()),
+        answeredAt: q.answer ? (iso(q.answeredAt) || iso(Date.now())) : null
+      };
+    }
     return {
       updatedAt: iso(db.updatedAt || Date.now()),
       inbox: db.inbox.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(item),
       done: db.done.slice().sort(function (a, b) { return (b.processedAt || 0) - (a.processedAt || 0); }).map(item),
-      calDone: calDone
+      calDone: calDone,
+      questions: db.questions.map(question)
     };
   }
 
@@ -274,21 +324,22 @@
      한쪽에서 지운 항목이 다른 쪽에서 되살아나지 않게 하기 위해서입니다.
      ============================================================ */
 
-  var baseIds = { inbox: {}, done: {} };
+  var baseIds = { inbox: {}, done: {}, questions: {} };
 
   function loadBase() {
     var b = null;
     try { b = JSON.parse(lsGet(LS_BASE) || "null"); } catch (e) { b = null; }
     if (b && typeof b === "object" && b.inbox && b.done) {
-      baseIds = { inbox: b.inbox, done: b.done };
+      baseIds = { inbox: b.inbox, done: b.done, questions: b.questions || {} };
     }
   }
 
   function saveBase(state) {
-    var inbox = {}, done = {};
+    var inbox = {}, done = {}, questions = {};
     state.inbox.forEach(function (it) { inbox[it.id] = 1; });
     state.done.forEach(function (it) { done[it.id] = 1; });
-    baseIds = { inbox: inbox, done: done };
+    state.questions.forEach(function (q) { questions[q.id] = 1; });
+    baseIds = { inbox: inbox, done: done, questions: questions };
     try { lsSet(LS_BASE, JSON.stringify(baseIds)); } catch (e) {}
   }
 
@@ -310,9 +361,27 @@
     };
   }
 
+  function mergeQuestion(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    var answer = a.answer, at = a.answeredAt || 0;
+    if (!answer && b.answer) { answer = b.answer; at = b.answeredAt || 0; }
+    else if (b.answer && (b.answeredAt || 0) > at) { answer = b.answer; at = b.answeredAt || 0; }
+    return {
+      id: a.id,
+      inboxId: a.inboxId || b.inboxId || null,
+      text: a.text || b.text,
+      prompt: a.prompt || b.prompt,
+      options: (a.options && a.options.length) ? a.options : (b.options || []),
+      answer: answer || null,
+      createdAt: a.createdAt || b.createdAt,
+      answeredAt: answer ? at : 0
+    };
+  }
+
   function mergeDb(local, remote) {
     var L = normalizeDb(local), R = normalizeDb(remote);
-    var out = { updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0), inbox: [], done: [], calDone: {} };
+    var out = { updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0), inbox: [], done: [], calDone: {}, questions: [] };
     var seen = {};
 
     R.inbox.forEach(function (it) {
@@ -344,6 +413,24 @@
     });
     out.done = out.done.filter(function (it) {
       return (iso(it.processedAt || it.createdAt) || "") >= keepFrom + "T00:00:00.000Z";
+    });
+
+    /* 확인 필요: 원격이 기준. 이 기기에서 답한 것은 원격에 반영하고,
+       피클이 원격에서 지운 질문은 되살리지 않습니다. */
+    var qSeen = {};
+    function localQuestion(id) {
+      for (var i = 0; i < L.questions.length; i++) if (L.questions[i].id === id) return L.questions[i];
+      return null;
+    }
+    R.questions.forEach(function (q) {
+      qSeen[q.id] = 1;
+      out.questions.push(mergeQuestion(q, localQuestion(q.id)));
+    });
+    L.questions.forEach(function (q) {
+      if (qSeen[q.id]) return;
+      if (baseIds.questions[q.id]) return;        /* 원격에서 지워진 질문 */
+      if (!q.answer) return;                      /* 답 없이 이 기기에만 남은 질문은 버림 */
+      out.questions.push(q);
     });
 
     [L.calDone, R.calDone].forEach(function (src) {
@@ -380,6 +467,65 @@
     var before = db.inbox.length;
     db.inbox = db.inbox.filter(function (x) { return x.id !== id; });
     if (db.inbox.length !== before) saveDb();
+  }
+
+  /* ---- 확인 필요(questions) ---- */
+
+  function openQuestions() {
+    return db.questions.filter(function (q) { return !q.answer; })
+      .sort(function (a, b) { return (a.createdAt || 0) - (b.createdAt || 0); });
+  }
+
+  function answerQuestion(id, text) {
+    var q = null, i;
+    for (i = 0; i < db.questions.length; i++) {
+      if (db.questions[i].id === id) { q = db.questions[i]; break; }
+    }
+    if (!q) return null;
+    var v = String(text == null ? "" : text).trim();
+    if (!v) return null;
+    q.answer = v.slice(0, 200);
+    q.answeredAt = stamp();
+    saveDb();
+    return q;
+  }
+
+  function submitAnswer(qid, text) {
+    var q = answerQuestion(qid, text);
+    if (!q) { toast("답을 적어 주세요"); return; }
+    renderQuestions();
+    renderHeader();
+    schedulePush();
+    toast("답했어요 · " + q.answer);
+  }
+
+  function renderQuestions() {
+    var card = $("askCard"), box = $("askList");
+    if (!card || !box) return;
+    var list = openQuestions();
+    $("askCount").textContent = list.length;
+    card.hidden = !list.length;
+    if (!list.length) { box.innerHTML = ""; return; }
+
+    var html = "";
+    list.forEach(function (q) {
+      html += '<div class="ask-item" data-qid="' + esc(q.id) + '">';
+      if (q.text) html += '<div class="ask-title">' + esc(q.text) + '</div>';
+      if (q.prompt) html += '<div class="ask-prompt">' + esc(q.prompt) + '</div>';
+      if (q.options && q.options.length) {
+        html += '<div class="ask-opts">';
+        q.options.forEach(function (o) {
+          html += '<button class="opt" type="button" data-opt="' + esc(o) + '">' + esc(o) + '</button>';
+        });
+        html += '</div>';
+      }
+      html += '<form class="ask-form" data-qform="' + esc(q.id) + '" autocomplete="off">'
+        + '<input type="text" maxlength="200" enterkeyhint="done" placeholder="직접 입력" aria-label="답변 직접 입력">'
+        + '<button type="submit">저장</button>'
+        + '</form>';
+      html += '</div>';
+    });
+    box.innerHTML = html;
   }
 
   /* ---- calendar ticks ---- */
@@ -734,6 +880,7 @@
 
   function renderAll() {
     renderHeader();
+    renderQuestions();
     renderInbox();
     renderEvents();
     renderChrome();
@@ -962,6 +1109,27 @@
     schedulePush();
     toast("지웠어요");
   });
+
+  var askBox = $("askList");
+  if (askBox) {
+    askBox.addEventListener("click", function (e) {
+      var b = e.target.closest ? e.target.closest("button[data-opt]") : null;
+      if (!b) return;
+      var card = b.closest(".ask-item");
+      var qid = card && card.getAttribute("data-qid");
+      if (!qid) return;
+      submitAnswer(qid, b.getAttribute("data-opt"));
+    });
+
+    askBox.addEventListener("submit", function (e) {
+      var f = e.target.closest ? e.target.closest("form[data-qform]") : null;
+      if (!f) return;
+      e.preventDefault();
+      var qid = f.getAttribute("data-qform");
+      var input = f.querySelector("input");
+      submitAnswer(qid, input ? input.value : "");
+    });
+  }
 
   $("eventList").addEventListener("change", function (e) {
     var t = e.target;
