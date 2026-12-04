@@ -193,6 +193,10 @@
   .fine{margin:14px 0 0;font-size:11.5px;line-height:1.6;color:var(--faint)}
   .gate-err{display:none;margin:12px 0 0;padding:10px 12px;border-radius:10px;
     background:var(--accent-soft);color:var(--ink);font-size:12.5px;line-height:1.5}
+  .pin-input{display:block;width:100%;height:48px;margin:0 0 10px;padding:0 14px;border-radius:14px;
+    border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:17px;
+    letter-spacing:.02em;outline:none;-webkit-appearance:none}
+  .pin-input:focus{border-color:var(--accent)}
   .gate-err.show{display:block}
 
   /* soft refresh */
@@ -217,7 +221,7 @@
       <p class="sub" id="subLabel">떠오르는 대로 적어 두면 피클이 밤에 정리해요</p>
     </div>
     <div class="hact">
-      <button class="connect" id="connectBtn" type="button" hidden>구글 연결</button>
+      <button class="connect" id="connectBtn" type="button" hidden>연결</button>
       <button class="refresh" id="refreshBtn" type="button" aria-label="새로고침">
         <svg class="i-sync" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 4.2v4.6h-4.6"/></svg>
         <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>
@@ -265,8 +269,10 @@
     <div class="gate-icon" aria-hidden="true">✓</div>
     <h2>수집함</h2>
     <p class="gate-msg" id="gateMsg">떠오르는 대로 적어 두면 피클이 밤에 정리해 노션으로 옮깁니다.</p>
-    <button class="btn primary" id="signInBtn" type="button" hidden>Google로 로그인</button>
-    <button class="btn ghost" id="localBtn" type="button">구글 연결 없이 로컬로 먼저 쓰기</button>
+    <input class="pin-input" id="pinInput" type="password" autocomplete="current-password"
+           enterkeyhint="go" placeholder="앱 PIN" aria-label="앱 PIN" autocapitalize="off" spellcheck="false">
+    <button class="btn primary" id="pinBtn" type="button">들어가기</button>
+    <button class="btn ghost" id="localBtn" type="button">이 기기에만 쓰기</button>
     <p class="gate-err" id="gateErr"></p>
     <p class="fine" id="gateFine"></p>
   </div>

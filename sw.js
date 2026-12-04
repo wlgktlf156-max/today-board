@@ -1,10 +1,10 @@
 /* 오늘 할 일 — service worker
  * 앱 껍데기(HTML/CSS/JS/아이콘)를 캐시해 홈 화면 앱처럼 오프라인에서도 열리게 합니다.
- * Google API 응답은 캐시하지 않습니다(항상 네트워크).
+ * 서버(Worker) API 응답은 캐시하지 않습니다(항상 네트워크).
  * 코드 파일은 네트워크 우선이라, 배포한 수정이 다음 실행에 바로 반영됩니다.
  */
 
-const CACHE = "today-board-v4";
+const CACHE = "today-board-v5";
 const SHELL = [
   "./",
   "./index.html",

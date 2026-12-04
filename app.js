@@ -6,21 +6,18 @@
      ============================================================ */
 
   var CFG = window.TODAY_BOARD_CONFIG || {};
-  var SCOPE_CAL = "https://www.googleapis.com/auth/calendar.readonly";
-  var SCOPE_DRIVE = "https://www.googleapis.com/auth/drive";
-  var SCOPES = SCOPE_CAL + " " + SCOPE_DRIVE;
+  var WORKER = String(CFG.workerUrl || "").trim().replace(/\/+$/, "");
   var TZ = "Asia/Seoul";
   var DRIVE_FILE = "today-board-state.json";
-  var DRIVE_FOLDER = "TodayBoard";
   var WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 
   var LS_STATE = "today-board-state";
   var LS_MODE = "today-board-mode";
-  var LS_GRANTED = "today-board-granted";
   var LS_BASE = "today-board-sync-base";
-  var LS_TOKEN = "today-board-token";
-  var LS_TOKEN_EXP = "today-board-token-exp";
-  var LS_SESSION = "today-board-session";
+  var LS_PIN = "today-board-pin";
+  var LS_LEGACY_SESSION = "today-board-session";
+  var LS_LEGACY_TOKEN = "today-board-token";
+  var LS_LEGACY_TOKEN_EXP = "today-board-token-exp";
 
   /* ============================================================
      small utils
@@ -119,6 +116,7 @@
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 
   function newId() {
     try {
@@ -137,11 +135,6 @@
        "questions": [ { "id": "uuid", "inboxId": "원본 inbox id 또는 null", "text": "병원 가기",
                         "prompt": "며칠 일정으로 잡을까요?", "options": ["내일", "이번 주말"],
                         "answer": null, "createdAt": "ISO", "answeredAt": null } ] }
-
-     · 앱은 inbox 에 담고, 지우면 inbox 에서 뺍니다.
-     · questions 는 피클이 올린 「확인 필요」 질문입니다. answer 가 null 이면 답변 대기,
-       답을 저장하면 answer·answeredAt 이 채워지고 피클이 읽어 간 뒤 원격에서 지웁니다.
-     · processedAt 이 찬 항목(피클이 처리한 것)은 화면에서 숨기고, 저장할 때 되살리지 않습니다.
      ============================================================ */
 
   var db = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [] };
@@ -324,7 +317,6 @@
 
   /* ============================================================
      merge — 마지막으로 본 원격(base)과 이 기기, 원격을 3방향으로 합칩니다.
-     한쪽에서 지운 항목이 다른 쪽에서 되살아나지 않게 하기 위해서입니다.
      ============================================================ */
 
   var baseIds = { inbox: {}, done: {}, questions: {} };
@@ -551,253 +543,74 @@
   var cal = { events: [], loaded: false, loading: false, error: null, fetchedAt: 0, date: "" };
 
   /* ============================================================
-     Google auth (GIS token client)
+     worker API — PIN 하나로 캘린더·드라이브에 접근 (구글 로그인 없음)
      ============================================================ */
 
-  var clientId = String(CFG.clientId || "").trim();
-  var authWorker = String(CFG.authWorkerUrl || "").trim().replace(/\/+$/, "");
-  var mode = String(lsGet(LS_MODE) || "");         /* "" | "local" | "google" */
-  var token = null;
-  var tokenExp = 0;
-  var tokenClient = null;
-  var gisPromise = null;
-  var session = "";            /* 서버가 만든 불투명 문자열(암호화된 refresh_token) */
-  var refreshPromise = null;
-  var lastAuthError = "";
+  var pin = "";                  /* 사용자가 넣은 앱 PIN (localStorage) */
+  var mode = "";                 /* "" | "cloud" | "local" */
+  var lastError = "";
 
-  /* 이전 실행에서 저장해 둔 값 복원 (앱을 다시 열어도 로그인 창 없이 이어짐) */
-  function restoreAuth() {
-    session = lsGet(LS_SESSION) || "";
-    var t = lsGet(LS_TOKEN) || "";
-    var e = +lsGet(LS_TOKEN_EXP) || 0;
-    if (t) { token = t; tokenExp = e; }
+  function authError() {
+    var e = new Error("unauthorized");
+    e.status = 401;
+    return e;
   }
 
-  function saveToken(tk, secs) {
-    token = tk;
-    tokenExp = Date.now() + (Math.max(120, +secs || 3600) - 60) * 1000;
-    lsSet(LS_TOKEN, tk);
-    lsSet(LS_TOKEN_EXP, String(tokenExp));
-  }
-
-  function saveSession(s) {
-    session = s || "";
-    lsSet(LS_SESSION, session);
-  }
-
-  function clearAuth() {
-    token = null; tokenExp = 0;
-    lsSet(LS_TOKEN, ""); lsSet(LS_TOKEN_EXP, "");
-  }
-
-  function loadGis() {
-    if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
-    if (gisPromise) return gisPromise;
-    gisPromise = new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
-      s.src = "https://accounts.google.com/gsi/client";
-      s.async = true;
-      s.defer = true;
-      s.onload = function () { resolve(); };
-      s.onerror = function () { gisPromise = null; reject(new Error("script_load_failed")); };
-      document.head.appendChild(s);
-    });
-    return gisPromise;
-  }
-
-  function isStandalone() {
-    try {
-      if (window.navigator.standalone === true) return true;
-      return !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
-    } catch (e) { return false; }
-  }
-
-  function redirectUri() {
-    /* OAuth 클라이언트에 등록된 값과 정확히 같아야 합니다.
-       등록된 리디렉션 URI: https://wlgktlf156-max.github.io/today-board (끝 슬래시 없음) */
-    var u = location.origin + location.pathname.replace(/index\.html$/, "");
-    return u.replace(/\/+$/, "");
-  }
-
-  /* token client. opts.redirect = true uses the full-page redirect flow,
-     which iOS needs when the app runs from the home screen (popups are lost). */
-  function requestToken(opts) {
+  function api(path, opts) {
     opts = opts || {};
-    return loadGis().then(function () {
-      return new Promise(function (resolve, reject) {
-        if (!clientId) { reject(new Error("no_client_id")); return; }
-        tokenClient = google.accounts.oauth2.initTokenClient({
-          client_id: clientId,
-          scope: SCOPES,
-          ux_mode: opts.redirect ? "redirect" : "popup",
-          redirect_uri: opts.redirect ? redirectUri() : undefined,
-          callback: function (resp) {
-            if (resp && resp.access_token) {
-              token = resp.access_token;
-              tokenExp = Date.now() + (Math.max(60, +resp.expires_in || 3600) - 60) * 1000;
-              tokenClient = null;
-              var ok = true;
-              try {
-                if (resp.scope) {
-                  var got = String(resp.scope).split(/\s+/);
-                  ok = got.indexOf(SCOPE_CAL) !== -1 && got.indexOf(SCOPE_DRIVE) !== -1;
-                }
-              } catch (e) {}
-              resolve({ resp: resp, allScopes: ok });
-            } else {
-              reject(new Error((resp && resp.error) || "no_token"));
-            }
-          },
-          error_callback: function (err) {
-            tokenClient = null;
-            reject(new Error((err && (err.type || err.message)) || "auth_error"));
-          }
-        });
-        tokenClient.requestAccessToken({ prompt: opts.redirect ? "consent" : "" });
-      });
-    });
-  }
-
-  /* 워커가 돌려준 값(#session=...&access_token=...&expires_in=...)을 읽어 저장합니다.
-     예전 GIS 리디렉션(#access_token=...)도 같이 받습니다. */
-  function readRedirectToken() {
-    var h = String(location.hash || "");
-    if (h.length < 2) return false;
-    if (h.indexOf("access_token=") === -1 && h.indexOf("session=") === -1 && h.indexOf("error=") === -1) return false;
-    var params = {};
-    h.replace(/^#/, "").split("&").forEach(function (kv) {
-      var i = kv.indexOf("=");
-      if (i > 0) params[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
-    });
-    /* 주소창에 토큰이 남지 않게 바로 지움 */
-    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
-
-    if (params.session) saveSession(params.session);
-    if (params.access_token) saveToken(params.access_token, params.expires_in);
-    if (params.error) {
-      lastAuthError = params.error;
-      if (params.error === "invalid_grant") saveSession("");
-    }
-    return !!(params.access_token || params.session);
-  }
-
-  function authErrorText(code) {
-    var m = String(code || "");
-    if (m === "invalid_grant") return "저장된 연결이 만료됐어요. 「Google로 로그인」을 다시 눌러 주세요.";
-    if (m === "no_refresh_token") return "구글에서 자동 갱신용 키를 받지 못했어요. 「Google로 로그인」을 다시 눌러 주세요.";
-    if (m === "access_denied") return "권한 승인이 취소됐어요. 연결을 다시 시도해 주세요.";
-    if (m === "state_mismatch") return "로그인 확인값이 맞지 않았어요. 처음부터 다시 시도해 주세요.";
-    if (m === "session_expired" || m === "auth_required") return "연결이 만료됐어요. 「Google로 로그인」을 다시 눌러 주세요.";
-    if (!m) return "";
-    return "연결하지 못했어요 (" + m + "). 다시 시도해 주세요.";
-  }
-
-  /* 로그인 시작: 워커가 있으면 워커의 /login 으로 이동(전체 페이지 이동, 팝업 없음),
-     없으면 예전처럼 GIS로 토큰을 받습니다. */
-  function startLogin(btn) {
-    if (authWorker) {
-      if (btn) btn.disabled = true;
-      location.href = authWorker + "/login";
-      return Promise.resolve(null);
-    }
-    return requestToken();
-  }
-
-  /* 워커 /refresh 로 새 access_token 을 조용히 받아옵니다 (화면 전환 없음). */
-  function refreshWithSession() {
-    if (!authWorker || !session) return Promise.reject(new Error("auth_required"));
-    if (refreshPromise) return refreshPromise;
-    refreshPromise = fetch(authWorker + "/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session: session }),
+    if (!WORKER) return Promise.reject(new Error("no_worker"));
+    var headers = { "X-App-Pin": pin };
+    if (opts.body != null) headers["Content-Type"] = "application/json; charset=UTF-8";
+    return fetch(WORKER + path, {
+      method: opts.method || "GET",
+      headers: headers,
+      body: opts.body,
       cache: "no-store"
     }).then(function (r) {
-      if (r.status === 401) {
-        saveSession("");
-        throw new Error("auth_required");
-      }
-      if (!r.ok) throw new Error("refresh_failed_" + r.status);
-      return r.json();
-    }).then(function (j) {
-      if (!j || !j.access_token) throw new Error("refresh_failed");
-      saveToken(j.access_token, j.expires_in);
-      return token;
-    });
-    refreshPromise.then(function () { refreshPromise = null; }, function () { refreshPromise = null; });
-    return refreshPromise;
-  }
-
-  /* 유효한 토큰 → 그대로 / 만료 + session → 조용히 갱신 / 둘 다 없음 → 로그인 필요 */
-  function ensureToken() {
-    if (token && Date.now() < tokenExp) return Promise.resolve(token);
-    if (session && authWorker) return refreshWithSession();
-    if (authWorker) return Promise.reject(new Error("auth_required"));
-    return requestToken().then(function () { return token; });
-  }
-
-  /* fetch wrapper: adds the bearer token, retries once after a silent re-auth */
-  function api(url, opts) {
-    opts = opts || {};
-    var retried = !!opts._retried;
-    return ensureToken().then(function (tk) {
-      var headers = {};
-      Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
-      headers.Authorization = "Bearer " + tk;
-      return fetch(url, {
-        method: opts.method || "GET",
-        headers: headers,
-        body: opts.body,
-        cache: "no-store"
-      });
-    }).then(function (r) {
-      if (r.status === 401 && !retried) {
-        clearAuth();
-        opts._retried = true;
-        return api(url, opts);
-      }
+      if (r.status === 401) throw authError();
       if (!r.ok) {
-        return r.text().then(function (t) {
-          var e = new Error("http_" + r.status);
-          e.status = r.status;
-          e.body = t;
-          throw e;
-        });
+        var e = new Error("http_" + r.status);
+        e.status = r.status;
+        throw e;
       }
       return r;
     });
   }
 
+  /* PIN 확인: /api/verify */
+  function verifyPin(candidate) {
+    if (!WORKER) return Promise.reject(new Error("no_worker"));
+    return fetch(WORKER + "/api/verify", {
+      method: "POST",
+      headers: { "X-App-Pin": candidate },
+      cache: "no-store"
+    }).then(function (r) {
+      if (r.status === 401) throw authError();
+      if (!r.ok) throw new Error("http_" + r.status);
+      return true;
+    });
+  }
+
   /* ============================================================
-     Google Calendar (today's events)
+     calendar (worker /api/cal)
      ============================================================ */
 
   function fetchCalendar() {
     var date = today;
-    var url = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
-      + "?singleEvents=true&orderBy=startTime"
-      + "&timeZone=" + encodeURIComponent(TZ)
-      + "&timeMin=" + encodeURIComponent(date + "T00:00:00+09:00")
-      + "&timeMax=" + encodeURIComponent(shiftDate(date, 1) + "T00:00:00+09:00")
-      + "&maxResults=100"
-      + "&fields=" + encodeURIComponent("items(id,summary,description,location,status,start,end)");
     cal.loading = true;
     cal.error = null;
     renderEvents();
-    return api(url).then(function (r) { return r.json(); }).then(function (j) {
-      var items = (j && j.items) || [];
-      cal.events = items.filter(function (e) {
-        return e && e.status !== "cancelled";
-      }).map(function (e) {
-        var allDay = !!(e.start && e.start.date);
+    return api("/api/cal?date=" + encodeURIComponent(date)).then(function (r) { return r.json(); }).then(function (j) {
+      var items = (j && j.events) || [];
+      cal.events = items.map(function (e) {
         return {
           id: String(e.id || ""),
           summary: e.summary || "(제목 없음)",
           location: e.location || "",
           description: e.description || "",
-          all_day: allDay,
-          start: allDay ? String(e.start.date || "") : String((e.start && e.start.dateTime) || ""),
-          end: allDay ? String((e.end && e.end.date) || "") : String((e.end && e.end.dateTime) || "")
+          all_day: !!e.all_day,
+          start: String(e.start || ""),
+          end: String(e.end || "")
         };
       });
       cal.loaded = true;
@@ -812,105 +625,29 @@
       cal.loaded = true;
       cal.error = err;
       renderEvents();
+      if (err && err.status === 401) handleUnauthorized();
     });
   }
 
   /* ============================================================
-     Google Drive (TodayBoard/today-board-state.json)
+     Drive 상태 파일 (worker /api/state)
      ============================================================ */
 
-  var driveFileId = null;
-  var driveFolderId = null;
-
-  function driveList(q, fields) {
-    var url = "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=20"
-      + "&orderBy=" + encodeURIComponent("modifiedTime desc")
-      + "&fields=" + encodeURIComponent("files(" + fields + ")")
-      + "&q=" + encodeURIComponent(q);
-    return api(url).then(function (r) { return r.json(); }).then(function (j) {
-      return (j && j.files) || [];
-    });
-  }
-
-  function driveEnsureFolder() {
-    if (driveFolderId) return Promise.resolve(driveFolderId);
-    var q = "name = '" + DRIVE_FOLDER + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
-    return driveList(q, "id,name").then(function (files) {
-      if (files.length) { driveFolderId = files[0].id; return driveFolderId; }
-      return api("https://www.googleapis.com/drive/v3/files?fields=id", {
-        method: "POST",
-        headers: { "Content-Type": "application/json; charset=UTF-8" },
-        body: JSON.stringify({ name: DRIVE_FOLDER, mimeType: "application/vnd.google-apps.folder" })
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        driveFolderId = j && j.id;
-        return driveFolderId;
-      });
-    });
-  }
-
-  function driveEnsureFile() {
-    if (driveFileId) return Promise.resolve(driveFileId);
-    return driveEnsureFolder().then(function (folderId) {
-      var q = "name = '" + DRIVE_FILE + "' and trashed = false and mimeType != 'application/vnd.google-apps.folder'";
-      return driveList(q, "id,name,parents,modifiedTime").then(function (files) {
-        if (files.length) {
-          var pick = files[0];
-          for (var i = 0; i < files.length; i++) {
-            if ((files[i].parents || []).indexOf(folderId) !== -1) { pick = files[i]; break; }
-          }
-          driveFileId = pick.id;
-          return driveFileId;
-        }
-        return driveCreateFile(folderId);
-      });
-    });
-  }
-
-  function driveCreateFile(folderId) {
-    var boundary = "tb" + Date.now().toString(36);
-    var meta = JSON.stringify({
-      name: DRIVE_FILE,
-      parents: folderId ? [folderId] : [],
-      mimeType: "application/json"
-    });
-    var payload = "--" + boundary + "\r\n"
-      + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-      + meta + "\r\n--" + boundary + "\r\n"
-      + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-      + JSON.stringify(serializeDb()) + "\r\n--" + boundary + "--";
-    var url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
-    return api(url, {
-      method: "POST",
-      headers: { "Content-Type": "multipart/related; boundary=" + boundary },
-      body: payload
-    }).then(function (r) { return r.json(); }).then(function (j) {
-      driveFileId = j && j.id;
-      return driveFileId;
-    });
-  }
-
   function driveRead() {
-    return driveEnsureFile().then(function (id) {
-      return api("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id) + "?alt=media")
-        .then(function (r) { return r.text(); });
+    return api("/api/state").then(function (r) {
+      if (r.headers.get("X-State-Empty") === "1") return null;
+      return r.text();
     }).then(function (txt) {
+      if (!txt) return null;
       try { return JSON.parse(txt); } catch (e) { return null; }
-    }).catch(function (err) {
-      if (err && err.status === 404) { driveFileId = null; return null; }
-      throw err;
     });
   }
 
   function driveWrite() {
-    return driveEnsureFile().then(function (id) {
-      var url = "https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(id)
-        + "?uploadType=media&fields=id,modifiedTime";
-      return api(url, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json; charset=UTF-8" },
-        body: JSON.stringify(serializeDb())
-      }).then(function () { return true; });
-    });
+    return api("/api/state", {
+      method: "PUT",
+      body: JSON.stringify(serializeDb())
+    }).then(function () { return true; });
   }
 
   /* ============================================================
@@ -929,14 +666,13 @@
 
   function syncFailureState(err) {
     if (!err) return "error";
-    if (err.message === "no_client_id" || err.message === "script_load_failed") return "noauth";
-    if (err.message === "auth_required" || err.message === "session_expired") return "noauth";
-    if (err.status === 403 || err.status === 401) return "noauth";
+    if (err.message === "no_worker") return "noauth";
+    if (err.status === 401) return "noauth";
     return "error";
   }
 
   function fullSync() {
-    if (mode !== "google") return Promise.resolve();
+    if (mode !== "cloud") return Promise.resolve();
     if (pullPromise) return pullPromise;
     setSync("syncing");
     pullPromise = driveRead().then(function (remote) {
@@ -950,7 +686,8 @@
       renderAll();
     }).catch(function (err) {
       console.warn("[inbox] sync failed", err);
-      setSync(syncFailureState(err), err && err.body);
+      setSync(syncFailureState(err), err && err.message);
+      if (err && err.status === 401) handleUnauthorized();
     }).then(function () {
       pullPromise = null;
     });
@@ -958,7 +695,7 @@
   }
 
   function schedulePush() {
-    if (mode !== "google" || !token) return;
+    if (mode !== "cloud" || !pin) return;
     clearTimeout(pushTimer);
     /* 올리기 전에 원격을 먼저 합쳐, 다른 기기·피클이 적은 내용을 덮어쓰지 않게 합니다 */
     pushTimer = setTimeout(function () { fullSync(); }, 1000);
@@ -985,19 +722,20 @@
   }
 
   function renderChrome() {
-    var connected = mode === "google";
-    $("connectBtn").hidden = connected;
+    var connected = mode === "cloud";
+    var connectBtn = $("connectBtn");
+    if (connectBtn) connectBtn.hidden = connected || mode === "local";
     $("refreshBtn").hidden = !connected;
 
     var pill = $("syncPill"), txt = $("syncText");
     pill.className = "sync-pill";
     if (!connected) {
-      txt.textContent = mode === "local" ? "이 기기에 저장 · 구글 연결" : "설정 필요";
+      txt.textContent = mode === "local" ? "이 기기에만 저장 · 연결" : "PIN 필요";
       return;
     }
     if (sync.state === "syncing") { pill.classList.add("busy"); txt.textContent = "동기화 중…"; return; }
     if (sync.state === "idle") { pill.classList.add("on"); txt.textContent = "동기화됨 · " + ago(sync.lastAt); return; }
-    if (sync.state === "noauth") { pill.classList.add("warn"); txt.textContent = "다시 연결이 필요해요"; return; }
+    if (sync.state === "noauth") { pill.classList.add("warn"); txt.textContent = "PIN 확인이 필요해요"; return; }
     if (sync.state === "error") { pill.classList.add("warn"); txt.textContent = "동기화 오류 · 다시 시도"; return; }
     txt.textContent = "동기화 준비";
   }
@@ -1032,14 +770,13 @@
     });
     $("calCount").textContent = list.length;
 
-    if (mode !== "google") {
-      box.innerHTML = '<p class="empty">구글 캘린더를 연결하면 오늘 일정이 여기에 보여요.'
-        + '<br><span class="inline"><button class="mini" type="button" data-act="connect">구글 연결</button></span></p>';
+    if (mode === "local") {
+      box.innerHTML = '<p class="empty">연결하면 오늘 일정이 여기에 보여요.'
+        + '<br><span class="inline"><button class="mini" type="button" data-act="connect">연결하기</button></span></p>';
       return;
     }
-    if (!token) {
-      box.innerHTML = '<p class="empty">연결이 만료됐어요. 다시 연결하면 일정을 불러옵니다.'
-        + '<br><span class="inline"><button class="mini" type="button" data-act="reconnect">다시 연결</button></span></p>';
+    if (mode !== "cloud") {
+      box.innerHTML = '<p class="empty">PIN을 넣으면 오늘 일정이 여기에 보여요.</p>';
       return;
     }
     if (cal.loading) {
@@ -1047,11 +784,11 @@
       return;
     }
     if (cal.error) {
-      var msg = (cal.error.status === 403)
-        ? "캘린더 접근이 허용되지 않았어요. 다시 연결해 주세요."
+      var msg = (cal.error.status === 401)
+        ? "PIN 확인이 필요해요."
         : "일정을 불러오지 못했어요.";
       box.innerHTML = '<p class="empty">' + esc(msg)
-        + '<br><span class="inline"><button class="mini" type="button" data-act="reconnect">다시 연결</button></span></p>';
+        + '<br><span class="inline"><button class="mini" type="button" data-act="reconnect">다시 확인</button></span></p>';
       return;
     }
     if (!list.length) {
@@ -1070,7 +807,7 @@
         + (done ? " checked" : "") + ' aria-label="' + esc(ev.summary) + '">'
         + '<div class="body"><div class="title">' + esc(ev.summary) + '</div>'
         + '<div class="meta">' + meta + '</div>'
-        + (ev.description ? '<div class="desc">' + esc(ev.description) + '</div>' : "")
+        + (ev.description ? '<div class="desc">' + esc(ev.description) + '</div>' : "")'
         + '</div></div>';
     }
     box.innerHTML = html;
@@ -1110,31 +847,25 @@
   }
 
   /* ============================================================
-     gate (sign-in)
+     gate (앱 PIN)
      ============================================================ */
 
+  var gateBusy = false;
+
   function gateMessage() {
-    if (!clientId) {
-      $("gateMsg").innerHTML = "앱 설정(config.js)에 <b>Google OAuth 클라이언트 ID</b>가 없어 로그인할 수 없어요.";
-      $("gateFine").textContent = "클라이언트 ID를 채워 배포하면 이 화면에 「Google로 로그인」 버튼이 나타납니다.";
-      $("signInBtn").hidden = true;
-      $("localBtn").textContent = "구글 연결 없이 로컬로 먼저 쓰기";
-      return;
-    }
-    $("gateMsg").innerHTML = "Google 계정으로 로그인하면 수집한 내용이 드라이브의 "
-      + "<b>TodayBoard 파일</b>에 저장돼, 밤에 피클이 읽어 정리하고 <b>아이폰·맥북에서 같은 수집함</b>을 봅니다.";
-    $("gateFine").textContent = authWorker
-      ? "한 번만 로그인하면 이후에는 만료된 접속을 앱이 알아서 갱신해요(로그인 창이 다시 뜨지 않습니다). 요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지이고, 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요."
-      : "요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지입니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요.";
-    $("signInBtn").hidden = false;
-    $("signInBtn").textContent = (mode === "google" && token) ? "Google 계정 다시 연결" : "Google로 로그인";
-    $("localBtn").textContent = mode === "local" ? "그냥 로컬로 계속 쓰기" : "구글 연결 없이 로컬로 먼저 쓰기";
+    var msg = $("gateMsg"), fine = $("gateFine");
+    if (msg) msg.innerHTML = "한 번만 <b>앱 PIN</b>을 넣으면, 그 뒤로는 묻지 않고 바로 열립니다. "
+      + "수집한 내용은 드라이브의 TodayBoard 파일에 저장돼 아이폰·맥북에서 같게 보입니다.";
+    if (fine) fine.textContent = "구글 로그인은 필요 없습니다. PIN은 이 기기에만 저장됩니다.";
   }
 
   function openGate() {
-    $("gateErr").classList.remove("show");
+    var err = $("gateErr");
+    if (err) { err.classList.remove("show"); err.textContent = ""; }
     gateMessage();
     $("gate").hidden = false;
+    var input = $("pinInput");
+    if (input) { input.value = ""; setTimeout(function () { try { input.focus(); } catch (e) {} }, 60); }
   }
 
   function closeGate() {
@@ -1143,19 +874,9 @@
 
   function gateError(msg) {
     var el = $("gateErr");
+    if (!el) return;
     el.textContent = msg;
     el.classList.add("show");
-  }
-
-  function onConnected(allScopes) {
-    mode = "google";
-    lsSet(LS_MODE, "google");
-    lsSet(LS_GRANTED, "1");
-    closeGate();
-    renderChrome();
-    resetCal();
-    if (!allScopes) toast("권한 일부가 허용되지 않았어요. 다시 연결해 주세요.");
-    refreshAll(true);
   }
 
   function resetCal() {
@@ -1165,11 +886,63 @@
   }
 
   function refreshAll(force) {
-    if (mode !== "google") { openGate(); return Promise.resolve(); }
+    if (mode !== "cloud") { openGate(); return Promise.resolve(); }
     if (force) { cal.loaded = false; cal.error = null; }
     var p = fetchCalendar();
     var q = fullSync();
     return Promise.all([p, q]);
+  }
+
+  /* PIN이 저장돼 있는데 서버가 401을 주면: 저장된 PIN을 비우고 게이트를 띄웁니다 */
+  function handleUnauthorized() {
+    if (mode !== "cloud") return;
+    pin = "";
+    lsSet(LS_PIN, "");
+    setSync("noauth");
+    lastError = "unauthorized";
+    openGate();
+    gateError("PIN이 맞지 않아 다시 넣어야 해요.");
+  }
+
+  function submitPin() {
+    if (gateBusy) return;
+    var input = $("pinInput");
+    var btn = $("pinBtn");
+    var value = String(input ? input.value : "").trim();
+    if (!value) { gateError("PIN을 입력해 주세요."); return; }
+    if (!WORKER) { gateError("앱 설정(config.js)에 서버 주소(workerUrl)가 없어요."); return; }
+
+    gateBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = "확인 중…"; }
+    verifyPin(value).then(function () {
+      pin = value;
+      lsSet(LS_PIN, pin);
+      mode = "cloud";
+      lsSet(LS_MODE, "cloud");
+      gateBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = "들어가기"; }
+      closeGate();
+      resetCal();
+      renderChrome();
+      renderAll();
+      refreshAll(true);
+      try { $("captureInput").focus(); } catch (e) {}
+    }).catch(function (err) {
+      gateBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = "들어가기"; }
+      if (err && err.status === 401) gateError("PIN이 맞지 않아요. 다시 확인해 주세요.");
+      else if (err && err.message === "no_worker") gateError("서버 주소가 설정되지 않았어요.");
+      else gateError("확인하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.");
+    });
+  }
+
+  function useLocal() {
+    mode = "local";
+    lsSet(LS_MODE, "local");
+    closeGate();
+    renderAll();
+    if (!inboxItems().length) toast("수집한 내용은 이 기기에만 저장돼요");
+    try { $("captureInput").focus(); } catch (e) {}
   }
 
   /* ============================================================
@@ -1240,10 +1013,9 @@
     var act = b.getAttribute("data-act");
     if (act === "connect") { openGate(); return; }
     if (act === "reconnect") {
-      if (authWorker) { location.href = authWorker + "/login"; return; }
-      clearAuth();
-      requestToken().then(function (r) { onConnected(r.allScopes); })
-        .catch(function () { openGate(); });
+      if (!pin) { openGate(); return; }
+      resetCal();
+      refreshAll(true).catch(function () {});
     }
   });
 
@@ -1259,56 +1031,21 @@
     });
   });
 
-  $("connectBtn").addEventListener("click", openGate);
+  var connectBtn = $("connectBtn");
+  if (connectBtn) connectBtn.addEventListener("click", openGate);
+
   $("syncPill").addEventListener("click", function () {
-    if (mode !== "google" || sync.state === "noauth") { openGate(); return; }
+    if (mode !== "cloud" || sync.state === "noauth") { openGate(); return; }
     refreshAll(false);
   });
 
-  $("signInBtn").addEventListener("click", function () {
-    var btn = $("signInBtn");
-    if (btn.disabled) return;
-    btn.disabled = true;
-    /* 토큰 갱신 서버가 있으면 그쪽 로그인으로 넘깁니다(자동 갱신용 키를 함께 받음). */
-    if (authWorker) {
-      location.href = authWorker + "/login";
-      return;
-    }
-    /* 팝업을 그냥 닫으면 GIS가 콜백을 주지 않아 버튼이 잠긴 채 남을 수 있어,
-       창으로 돌아오면 다시 누를 수 있게 풀어 줍니다. */
-    var release = function () {
-      setTimeout(function () { btn.disabled = false; }, 900);
-    };
-    window.addEventListener("focus", release, { once: true });
-    requestToken().then(function (r) {
-      btn.disabled = false;
-      onConnected(r.allScopes);
-    }).catch(function (err) {
-      btn.disabled = false;
-      if (isStandalone()) { requestToken({ redirect: true }).catch(function (e) { gateError(tokenErrorText(e)); }); return; }
-      gateError(tokenErrorText(err));
-    });
+  $("pinBtn").addEventListener("click", submitPin);
+  $("pinInput").addEventListener("keydown", function (e) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    submitPin();
   });
-
-  $("localBtn").addEventListener("click", function () {
-    mode = "local";
-    lsSet(LS_MODE, "local");
-    closeGate();
-    renderAll();
-    if (!inboxItems().length) toast("수집한 내용은 이 기기에 저장돼요");
-    try { $("captureInput").focus(); } catch (e) {}
-  });
-
-  function tokenErrorText(err) {
-    var m = (err && err.message) || "";
-    if (m === "no_client_id") return "클라이언트 ID가 설정되지 않았어요.";
-    if (m === "script_load_failed") return "구글 로그인 스크립트를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.";
-    if (m === "popup_closed" || m === "popup_closed_by_user") return "로그인 창이 닫혔어요. 다시 시도해 주세요.";
-    if (m === "access_denied" || m === "consent_required") return "권한 승인이 취소되었어요. 연결을 다시 시도해 주세요.";
-    if (m === "idpiframe_initialization_failed") return "브라우저가 서드파티 쿠키를 막고 있어요. 설정에서 허용하거나 시크릿 창이 아닌 곳에서 시도해 주세요.";
-    if (m === "popup_failed_to_open") return "팝업이 차단됐어요. 이 사이트의 팝업을 허용해 주세요.";
-    return "연결하지 못했어요 (" + (m || "unknown") + "). 다시 시도해 주세요.";
-  }
+  $("localBtn").addEventListener("click", useLocal);
 
   /* date rollover + refresh on return */
 
@@ -1318,18 +1055,18 @@
       today = t;
       resetCal();
       renderAll();
-      if (mode === "google") refreshAll(true);
+      if (mode === "cloud") refreshAll(true);
     }
   }, 30000);
 
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState !== "visible") return;
-    if (mode !== "google") return;
+    if (mode !== "cloud") return;
     if (Date.now() - cal.fetchedAt > 60000) refreshAll(false);
   });
 
   window.addEventListener("online", function () {
-    if (mode === "google" && sync.state !== "idle") refreshAll(false);
+    if (mode === "cloud" && sync.state !== "idle") refreshAll(false);
   });
 
   /* ============================================================
@@ -1347,39 +1084,22 @@
     });
   }
 
-  restoreAuth();
+  /* 예전 구글 로그인 흔적 정리 (이 버전은 구글 토큰을 쓰지 않습니다) */
+  lsDel(LS_LEGACY_SESSION);
+  lsDel(LS_LEGACY_TOKEN);
+  lsDel(LS_LEGACY_TOKEN_EXP);
 
-  if (readRedirectToken()) {
-    /* 구글 로그인(워커 /callback 또는 GIS 리디렉션)에서 돌아옴 */
-    mode = "google";
-    lsSet(LS_MODE, "google");
-    lsSet(LS_GRANTED, "1");
-    closeGate();
-    resetCal();
-    renderChrome();
-    if (lastAuthError && !token && !session) gateError(authErrorText(lastAuthError));
-    refreshAll(true);
-  } else if (mode === "google" && (session || (token && Date.now() < tokenExp))) {
-    /* 돌아온 기기: 보관한 session 으로 토큰을 조용히 갱신합니다(로그인 창 없음) */
+  pin = lsGet(LS_PIN) || "";
+  mode = String(lsGet(LS_MODE) || "");
+  if (mode === "google") mode = "cloud";            /* 예전 저장값 */
+  if (mode && mode !== "cloud" && mode !== "local") mode = "";
+
+  if (mode === "cloud" && pin) {
     renderChrome();
     refreshAll(true);
-  } else if (mode === "google" && authWorker) {
-    /* session 이 지워졌다: 로컬 수집함은 그대로 두고 연결만 다시 요청 */
-    setSync("noauth");
-    openGate();
-  } else if (mode === "google" && clientId && lsGet(LS_GRANTED) === "1") {
-    /* 토큰 갱신 서버가 없을 때의 예전 방식: GIS로 조용히 시도 */
-    requestToken().then(function () {
-      renderChrome();
-      refreshAll(true);
-    }).catch(function () {
-      setSync("noauth");
-    });
-  } else if (!mode) {
-    openGate();
-  } else if (mode === "google" && !clientId) {
-    openGate();
-  } else {
+  } else if (mode === "local") {
     try { $("captureInput").focus(); } catch (e) {}
+  } else {
+    openGate();
   }
 })();
