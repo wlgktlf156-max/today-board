@@ -39,6 +39,10 @@
 > 에이전트(gog)가 같은 파일을 볼 수 없어서, 같은 파일을 공유하려고 일반 폴더 + `drive`
 > 스코프를 씁니다. OAuth 동의 화면은 **테스트 중**이고 테스트 사용자에 본인 계정이 들어 있습니다.
 > 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줍니다.
+>
+> 승인된 JavaScript 원본: `https://wlgktlf156-max.github.io`
+> 승인된 리디렉션 URI: `https://wlgktlf156-max.github.io/today-board` (끝 슬래시 없음 —
+> 아이폰 홈 화면 앱에서 쓰는 대체 로그인 경로가 이 값으로 돌아옵니다)
 
 ## 저장 형식 — `TodayBoard/today-board-state.json`
 

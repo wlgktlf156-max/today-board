@@ -435,7 +435,10 @@
   }
 
   function redirectUri() {
-    return location.origin + location.pathname.replace(/index\.html$/, "");
+    /* OAuth 클라이언트에 등록된 값과 정확히 같아야 합니다.
+       등록된 리디렉션 URI: https://wlgktlf156-max.github.io/today-board (끝 슬래시 없음) */
+    var u = location.origin + location.pathname.replace(/index\.html$/, "");
+    return u.replace(/\/+$/, "");
   }
 
   /* token client. opts.redirect = true uses the full-page redirect flow,
