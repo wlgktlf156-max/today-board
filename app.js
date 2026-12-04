@@ -547,7 +547,7 @@
      ============================================================ */
 
   var pin = "";                  /* 사용자가 넣은 앱 PIN (localStorage) */
-  var mode = "";                 /* "" | "cloud" | "local" */
+  var mode = "";                 /* "" | "cloud" */
   var lastError = "";
 
   function authError() {
@@ -654,7 +654,7 @@
      sync orchestration
      ============================================================ */
 
-  var sync = { state: "local", msg: "", lastAt: 0 };
+  var sync = { state: "off", msg: "", lastAt: 0 };
   var pullPromise = null;
   var pushTimer = null;
 
@@ -724,13 +724,13 @@
   function renderChrome() {
     var connected = mode === "cloud";
     var connectBtn = $("connectBtn");
-    if (connectBtn) connectBtn.hidden = connected || mode === "local";
+    if (connectBtn) connectBtn.hidden = connected;
     $("refreshBtn").hidden = !connected;
 
     var pill = $("syncPill"), txt = $("syncText");
     pill.className = "sync-pill";
     if (!connected) {
-      txt.textContent = mode === "local" ? "이 기기에만 저장 · 연결" : "PIN 필요";
+      txt.textContent = "PIN 필요";
       return;
     }
     if (sync.state === "syncing") { pill.classList.add("busy"); txt.textContent = "동기화 중…"; return; }
@@ -770,11 +770,6 @@
     });
     $("calCount").textContent = list.length;
 
-    if (mode === "local") {
-      box.innerHTML = '<p class="empty">연결하면 오늘 일정이 여기에 보여요.'
-        + '<br><span class="inline"><button class="mini" type="button" data-act="connect">연결하기</button></span></p>';
-      return;
-    }
     if (mode !== "cloud") {
       box.innerHTML = '<p class="empty">PIN을 넣으면 오늘 일정이 여기에 보여요.</p>';
       return;
@@ -936,15 +931,6 @@
     });
   }
 
-  function useLocal() {
-    mode = "local";
-    lsSet(LS_MODE, "local");
-    closeGate();
-    renderAll();
-    if (!inboxItems().length) toast("수집한 내용은 이 기기에만 저장돼요");
-    try { $("captureInput").focus(); } catch (e) {}
-  }
-
   /* ============================================================
      wiring
      ============================================================ */
@@ -1045,7 +1031,6 @@
     e.preventDefault();
     submitPin();
   });
-  $("localBtn").addEventListener("click", useLocal);
 
   /* date rollover + refresh on return */
 
@@ -1092,13 +1077,11 @@
   pin = lsGet(LS_PIN) || "";
   mode = String(lsGet(LS_MODE) || "");
   if (mode === "google") mode = "cloud";            /* 예전 저장값 */
-  if (mode && mode !== "cloud" && mode !== "local") mode = "";
+  if (mode && mode !== "cloud") mode = "";       /* 예전 "local" 저장값도 게이트로 */
 
   if (mode === "cloud" && pin) {
     renderChrome();
     refreshAll(true);
-  } else if (mode === "local") {
-    try { $("captureInput").focus(); } catch (e) {}
   } else {
     openGate();
   }

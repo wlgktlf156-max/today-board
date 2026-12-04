@@ -189,7 +189,6 @@
   .btn:active{transform:scale(.99)}
   .btn.primary{background:var(--accent);color:#fff}
   .btn.primary[disabled]{opacity:.55;cursor:default}
-  .btn.ghost{margin-top:9px;background:transparent;border-color:var(--line);color:var(--sub);font-size:14px;height:44px}
   .fine{margin:14px 0 0;font-size:11.5px;line-height:1.6;color:var(--faint)}
   .gate-err{display:none;margin:12px 0 0;padding:10px 12px;border-radius:10px;
     background:var(--accent-soft);color:var(--ink);font-size:12.5px;line-height:1.5}
@@ -260,7 +259,7 @@
 <div class="dock">
   <button class="sync-pill" id="syncPill" type="button">
     <span class="sdot" aria-hidden="true"></span>
-    <span id="syncText">이 기기에 저장 중</span>
+    <span id="syncText">PIN 필요</span>
   </button>
 </div>
 
@@ -272,7 +271,6 @@
     <input class="pin-input" id="pinInput" type="password" autocomplete="current-password"
            enterkeyhint="go" placeholder="앱 PIN" aria-label="앱 PIN" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button class="btn primary" id="pinBtn" type="button">들어가기</button>
-    <button class="btn ghost" id="localBtn" type="button">이 기기에만 쓰기</button>
     <p class="gate-err" id="gateErr"></p>
     <p class="fine" id="gateFine"></p>
   </div>

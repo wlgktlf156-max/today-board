@@ -40,7 +40,7 @@
 | `app.js` | 상태 저장(localStorage), 워커 API 호출(일정·드라이브 동기화), 병합, PIN 게이트 |
 | `config.js` | 공개 설정 — `workerUrl` (서버 주소, 비밀 아님) |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
-| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v5` (API 응답은 캐시하지 않음) |
+| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v6` (API 응답은 캐시하지 않음) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 서버 API (Worker `today-board-auth`)
