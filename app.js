@@ -18,6 +18,9 @@
   var LS_MODE = "today-board-mode";
   var LS_GRANTED = "today-board-granted";
   var LS_BASE = "today-board-sync-base";
+  var LS_TOKEN = "today-board-token";
+  var LS_TOKEN_EXP = "today-board-token-exp";
+  var LS_SESSION = "today-board-session";
 
   /* ============================================================
      small utils
@@ -552,11 +555,40 @@
      ============================================================ */
 
   var clientId = String(CFG.clientId || "").trim();
+  var authWorker = String(CFG.authWorkerUrl || "").trim().replace(/\/+$/, "");
   var mode = String(lsGet(LS_MODE) || "");         /* "" | "local" | "google" */
   var token = null;
   var tokenExp = 0;
   var tokenClient = null;
   var gisPromise = null;
+  var session = "";            /* 서버가 만든 불투명 문자열(암호화된 refresh_token) */
+  var refreshPromise = null;
+  var lastAuthError = "";
+
+  /* 이전 실행에서 저장해 둔 값 복원 (앱을 다시 열어도 로그인 창 없이 이어짐) */
+  function restoreAuth() {
+    session = lsGet(LS_SESSION) || "";
+    var t = lsGet(LS_TOKEN) || "";
+    var e = +lsGet(LS_TOKEN_EXP) || 0;
+    if (t) { token = t; tokenExp = e; }
+  }
+
+  function saveToken(tk, secs) {
+    token = tk;
+    tokenExp = Date.now() + (Math.max(120, +secs || 3600) - 60) * 1000;
+    lsSet(LS_TOKEN, tk);
+    lsSet(LS_TOKEN_EXP, String(tokenExp));
+  }
+
+  function saveSession(s) {
+    session = s || "";
+    lsSet(LS_SESSION, session);
+  }
+
+  function clearAuth() {
+    token = null; tokenExp = 0;
+    lsSet(LS_TOKEN, ""); lsSet(LS_TOKEN_EXP, "");
+  }
 
   function loadGis() {
     if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
@@ -626,24 +658,81 @@
     });
   }
 
-  /* the redirect flow comes back to this page with the token in the URL fragment */
+  /* 워커가 돌려준 값(#session=...&access_token=...&expires_in=...)을 읽어 저장합니다.
+     예전 GIS 리디렉션(#access_token=...)도 같이 받습니다. */
   function readRedirectToken() {
     var h = String(location.hash || "");
-    if (h.indexOf("access_token=") === -1) return false;
+    if (h.length < 2) return false;
+    if (h.indexOf("access_token=") === -1 && h.indexOf("session=") === -1 && h.indexOf("error=") === -1) return false;
     var params = {};
     h.replace(/^#/, "").split("&").forEach(function (kv) {
       var i = kv.indexOf("=");
       if (i > 0) params[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
     });
+    /* 주소창에 토큰이 남지 않게 바로 지움 */
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
-    if (!params.access_token) return false;
-    token = params.access_token;
-    tokenExp = Date.now() + (Math.max(60, +params.expires_in || 3600) - 60) * 1000;
-    return true;
+
+    if (params.session) saveSession(params.session);
+    if (params.access_token) saveToken(params.access_token, params.expires_in);
+    if (params.error) {
+      lastAuthError = params.error;
+      if (params.error === "invalid_grant") saveSession("");
+    }
+    return !!(params.access_token || params.session);
   }
 
+  function authErrorText(code) {
+    var m = String(code || "");
+    if (m === "invalid_grant") return "저장된 연결이 만료됐어요. 「Google로 로그인」을 다시 눌러 주세요.";
+    if (m === "no_refresh_token") return "구글에서 자동 갱신용 키를 받지 못했어요. 「Google로 로그인」을 다시 눌러 주세요.";
+    if (m === "access_denied") return "권한 승인이 취소됐어요. 연결을 다시 시도해 주세요.";
+    if (m === "state_mismatch") return "로그인 확인값이 맞지 않았어요. 처음부터 다시 시도해 주세요.";
+    if (m === "session_expired" || m === "auth_required") return "연결이 만료됐어요. 「Google로 로그인」을 다시 눌러 주세요.";
+    if (!m) return "";
+    return "연결하지 못했어요 (" + m + "). 다시 시도해 주세요.";
+  }
+
+  /* 로그인 시작: 워커가 있으면 워커의 /login 으로 이동(전체 페이지 이동, 팝업 없음),
+     없으면 예전처럼 GIS로 토큰을 받습니다. */
+  function startLogin(btn) {
+    if (authWorker) {
+      if (btn) btn.disabled = true;
+      location.href = authWorker + "/login";
+      return Promise.resolve(null);
+    }
+    return requestToken();
+  }
+
+  /* 워커 /refresh 로 새 access_token 을 조용히 받아옵니다 (화면 전환 없음). */
+  function refreshWithSession() {
+    if (!authWorker || !session) return Promise.reject(new Error("auth_required"));
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = fetch(authWorker + "/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: session }),
+      cache: "no-store"
+    }).then(function (r) {
+      if (r.status === 401) {
+        saveSession("");
+        throw new Error("auth_required");
+      }
+      if (!r.ok) throw new Error("refresh_failed_" + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (!j || !j.access_token) throw new Error("refresh_failed");
+      saveToken(j.access_token, j.expires_in);
+      return token;
+    });
+    refreshPromise.then(function () { refreshPromise = null; }, function () { refreshPromise = null; });
+    return refreshPromise;
+  }
+
+  /* 유효한 토큰 → 그대로 / 만료 + session → 조용히 갱신 / 둘 다 없음 → 로그인 필요 */
   function ensureToken() {
     if (token && Date.now() < tokenExp) return Promise.resolve(token);
+    if (session && authWorker) return refreshWithSession();
+    if (authWorker) return Promise.reject(new Error("auth_required"));
     return requestToken().then(function () { return token; });
   }
 
@@ -663,7 +752,7 @@
       });
     }).then(function (r) {
       if (r.status === 401 && !retried) {
-        token = null; tokenExp = 0;
+        clearAuth();
         opts._retried = true;
         return api(url, opts);
       }
@@ -841,6 +930,7 @@
   function syncFailureState(err) {
     if (!err) return "error";
     if (err.message === "no_client_id" || err.message === "script_load_failed") return "noauth";
+    if (err.message === "auth_required" || err.message === "session_expired") return "noauth";
     if (err.status === 403 || err.status === 401) return "noauth";
     return "error";
   }
@@ -1033,7 +1123,9 @@
     }
     $("gateMsg").innerHTML = "Google 계정으로 로그인하면 수집한 내용이 드라이브의 "
       + "<b>TodayBoard 파일</b>에 저장돼, 밤에 피클이 읽어 정리하고 <b>아이폰·맥북에서 같은 수집함</b>을 봅니다.";
-    $("gateFine").textContent = "요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지입니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요.";
+    $("gateFine").textContent = authWorker
+      ? "한 번만 로그인하면 이후에는 만료된 접속을 앱이 알아서 갱신해요(로그인 창이 다시 뜨지 않습니다). 요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지이고, 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요."
+      : "요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지입니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요.";
     $("signInBtn").hidden = false;
     $("signInBtn").textContent = (mode === "google" && token) ? "Google 계정 다시 연결" : "Google로 로그인";
     $("localBtn").textContent = mode === "local" ? "그냥 로컬로 계속 쓰기" : "구글 연결 없이 로컬로 먼저 쓰기";
@@ -1148,7 +1240,8 @@
     var act = b.getAttribute("data-act");
     if (act === "connect") { openGate(); return; }
     if (act === "reconnect") {
-      token = null; tokenExp = 0;
+      if (authWorker) { location.href = authWorker + "/login"; return; }
+      clearAuth();
       requestToken().then(function (r) { onConnected(r.allScopes); })
         .catch(function () { openGate(); });
     }
@@ -1176,6 +1269,11 @@
     var btn = $("signInBtn");
     if (btn.disabled) return;
     btn.disabled = true;
+    /* 토큰 갱신 서버가 있으면 그쪽 로그인으로 넘깁니다(자동 갱신용 키를 함께 받음). */
+    if (authWorker) {
+      location.href = authWorker + "/login";
+      return;
+    }
     /* 팝업을 그냥 닫으면 GIS가 콜백을 주지 않아 버튼이 잠긴 채 남을 수 있어,
        창으로 돌아오면 다시 누를 수 있게 풀어 줍니다. */
     var release = function () {
@@ -1249,16 +1347,28 @@
     });
   }
 
+  restoreAuth();
+
   if (readRedirectToken()) {
-    /* came back from the full-page Google sign-in */
+    /* 구글 로그인(워커 /callback 또는 GIS 리디렉션)에서 돌아옴 */
     mode = "google";
     lsSet(LS_MODE, "google");
     lsSet(LS_GRANTED, "1");
+    closeGate();
     resetCal();
     renderChrome();
+    if (lastAuthError && !token && !session) gateError(authErrorText(lastAuthError));
     refreshAll(true);
+  } else if (mode === "google" && (session || (token && Date.now() < tokenExp))) {
+    /* 돌아온 기기: 보관한 session 으로 토큰을 조용히 갱신합니다(로그인 창 없음) */
+    renderChrome();
+    refreshAll(true);
+  } else if (mode === "google" && authWorker) {
+    /* session 이 지워졌다: 로컬 수집함은 그대로 두고 연결만 다시 요청 */
+    setSync("noauth");
+    openGate();
   } else if (mode === "google" && clientId && lsGet(LS_GRANTED) === "1") {
-    /* returning device: try a silent token first, keep local data on screen */
+    /* 토큰 갱신 서버가 없을 때의 예전 방식: GIS로 조용히 시도 */
     requestToken().then(function () {
       renderChrome();
       refreshAll(true);

@@ -24,7 +24,7 @@
 | --- | --- |
 | `index.html` | 화면(디자인·레이아웃) |
 | `app.js` | 상태 저장(localStorage), 캘린더 조회, 드라이브 동기화, 로그인 |
-| `config.js` | 공개 설정 — `clientId` |
+| `config.js` | 공개 설정 — `clientId`, `authWorkerUrl` |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
 | `sw.js` | 앱 껍데기 오프라인 캐시 (API 응답은 캐시하지 않음) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
@@ -44,6 +44,25 @@
 > 승인된 JavaScript 원본: `https://wlgktlf156-max.github.io`
 > 승인된 리디렉션 URI: `https://wlgktlf156-max.github.io/today-board` (끝 슬래시 없음 —
 > 아이폰 홈 화면 앱에서 쓰는 대체 로그인 경로가 이 값으로 돌아옵니다)
+> `https://today-board-auth.wlgktlf156.workers.dev/callback` (토큰 자동 갱신용 워커)
+
+## 토큰 자동 갱신 (Cloudflare Worker `today-board-auth`)
+
+아이폰 홈 화면 앱에서는 팝업 로그인이 막히고, 서드파티 쿠키 차단 때문에 GIS의 무음 재발급도
+자주 실패합니다. 그래서 **refresh_token 을 서버(Cloudflare Worker)에 암호화해 두고 조용히
+새 access_token 을 받아오는** 구조를 씁니다. 사용자는 **처음 한 번만** 로그인합니다.
+
+- 워커: `https://today-board-auth.wlgktlf156.workers.dev`
+  - `GET /login` → Google OAuth 동의 화면(`access_type=offline`, `prompt=consent`)
+  - `GET /callback` → code 교환 후 refresh_token 을 AES-GCM 으로 암호화한 `session` 과 함께
+    `https://wlgktlf156-max.github.io/today-board/#session=…&access_token=…&expires_in=…` 로 복귀
+  - `POST /refresh` → `{ "session": "…" }` 를 받아 `{ access_token, expires_in }` 반환
+    (갱신 실패·`invalid_grant` 는 401)
+  - CORS는 `https://wlgktlf156-max.github.io` 만 허용
+- 비밀 값(`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TOKEN_ENC_KEY`)은 Cloudflare Workers
+  Secrets 에만 있고 **저장소에 없습니다**. `session` 은 서버만 풀 수 있는 불투명 문자열입니다.
+- 앱은 `token`·`token_exp`·`session` 을 `localStorage` 에 두고, 토큰이 만료되면
+  화면 전환 없이 `/refresh` 로 새 토큰을 받습니다. `/refresh` 가 401 이면 그때만 다시 로그인합니다.
 
 ## 저장 형식 — `TodayBoard/today-board-state.json`
 
@@ -90,8 +109,10 @@
 
 - 캘린더: `calendars/primary/events` (`singleEvents=true`, `orderBy=startTime`, 오늘 00:00~내일 00:00 KST)
 - 저장: 입력 즉시 `localStorage` → 1초 뒤 원격 병합 후 업로드
-- 접근 토큰은 메모리에만 두고, 만료되면 조용히 재발급합니다.
-- 아이폰 홈 화면 앱(standalone)에서는 팝업 로그인이 막히면 자동으로 페이지 이동(redirect) 방식으로 다시 시도합니다.
+- 접근 토큰은 `localStorage` 에 두고, 만료되면 워커 `/refresh` 로 조용히 재발급합니다
+  (`authWorkerUrl` 이 비어 있으면 예전처럼 메모리에만 두고 GIS로 재발급).
+- 아이폰 홈 화면 앱(standalone)에서 팝업 로그인이 막히면 자동으로 페이지 이동(redirect) 방식으로 다시 시도합니다.
+- `authWorkerUrl` 이 설정된 동안에는 「Google로 로그인」이 워커 `/login` 으로 이동합니다.
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js`·`app.js` 수정은 최대 10분 뒤 반영될 수 있습니다.
 - 「확인 필요(`questions`)」는 이 기능이 들어간 `app.js` 에서만 유지됩니다. 예전 코드가 캐시된
   기기(아이폰 홈 화면 앱 등)가 먼저 동기화하면 `questions` 가 비워질 수 있으니, 기능을 배포한 뒤에는
