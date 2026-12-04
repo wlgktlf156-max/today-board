@@ -63,6 +63,11 @@
   Secrets 에만 있고 **저장소에 없습니다**. `session` 은 서버만 풀 수 있는 불투명 문자열입니다.
 - 앱은 `token`·`token_exp`·`session` 을 `localStorage` 에 두고, 토큰이 만료되면
   화면 전환 없이 `/refresh` 로 새 토큰을 받습니다. `/refresh` 가 401 이면 그때만 다시 로그인합니다.
+- **알려진 한계(2026-12-04 확인)**: OAuth 동의 화면이 아직 **테스트 중**이라 Google 이 발급하는
+  refresh_token 은 **7일 뒤 만료**됩니다(Google 공식 문서: Testing + External 앱). 그때는
+  `invalid_grant` → 앱이 「다시 연결이 필요해요」로 바꾸고 재로그인을 요청합니다.
+  이 7일 제한을 없애려면 동의 화면을 **게시(프로덕션)** 상태로 바꿔야 하고, 그러면 `drive`(제한 범위)
+  검증 이슈와 「확인되지 않은 앱」 경고·사용자 100명 제한을 함께 검토해야 합니다.
 
 ## 저장 형식 — `TodayBoard/today-board-state.json`
 
