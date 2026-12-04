@@ -151,20 +151,12 @@
   .gate-card h2{margin:0 0 8px;font-size:21px;font-weight:700;letter-spacing:-0.03em}
   .gate-msg{margin:0 0 18px;font-size:14px;line-height:1.6;color:var(--sub);word-break:keep-all}
   .gate-msg b{color:var(--ink);font-weight:600}
-  .gate-client{margin:0 0 14px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--bg)}
-  .gate-client label{display:block;font-size:12px;font-weight:600;color:var(--sub);margin-bottom:7px}
-  .gate-client input{width:100%;height:40px;border:1px solid var(--line);border-radius:10px;
-    background:var(--card);color:var(--ink);font:inherit;font-size:13px;padding:0 11px;outline:none}
-  .gate-client input:focus{border-color:var(--accent)}
   .btn{display:block;width:100%;height:48px;border-radius:14px;border:1px solid transparent;
     font:inherit;font-size:15px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}
   .btn:active{transform:scale(.99)}
   .btn.primary{background:var(--accent);color:#fff}
   .btn.primary[disabled]{opacity:.55;cursor:default}
   .btn.ghost{margin-top:9px;background:transparent;border-color:var(--line);color:var(--sub);font-size:14px;height:44px}
-  .btn.link{width:auto;height:auto;margin:14px auto 0;background:none;border:0;color:var(--faint);
-    font-size:12.5px;font-weight:500;text-decoration:underline;text-underline-offset:3px}
-  .gate-client .btn.primary{margin-top:9px;height:42px;font-size:14px}
   .fine{margin:14px 0 0;font-size:11.5px;line-height:1.6;color:var(--faint)}
   .gate-err{display:none;margin:12px 0 0;padding:10px 12px;border-radius:10px;
     background:var(--accent-soft);color:var(--ink);font-size:12.5px;line-height:1.5}
@@ -236,15 +228,8 @@
     <div class="gate-icon" aria-hidden="true">✓</div>
     <h2>오늘 할 일</h2>
     <p class="gate-msg" id="gateMsg">오늘 캘린더 일정과 내 할 일을 한 화면에서 봅니다.</p>
-    <div class="gate-client" id="gateClient" hidden>
-      <label for="clientInput">Google OAuth 클라이언트 ID</label>
-      <input id="clientInput" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-             placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com">
-      <button class="btn primary" id="useClientBtn" type="button">이 ID로 연결</button>
-    </div>
-    <button class="btn primary" id="signInBtn" type="button" hidden>Google로 연결</button>
+    <button class="btn primary" id="signInBtn" type="button" hidden>Google로 로그인</button>
     <button class="btn ghost" id="localBtn" type="button">구글 연결 없이 로컬로 먼저 쓰기</button>
-    <button class="btn link" id="switchClientBtn" type="button" hidden>클라이언트 ID 바꾸기</button>
     <p class="gate-err" id="gateErr"></p>
     <p class="fine" id="gateFine"></p>
   </div>

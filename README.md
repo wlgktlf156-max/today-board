@@ -2,11 +2,13 @@
 
 김동현 님의 개인용 「오늘 할 일」 PWA.
 오늘의 **구글 캘린더 일정**과 **내가 적은 할 일**을 한 화면에서 보고 체크합니다.
-아이폰·맥북 어디서 체크해도 Google Drive 앱 전용 폴더(`appDataFolder`)의
-`today-board-state.json` 으로 자동 동기화됩니다.
+아이폰·맥북 어디서 체크해도 Google Drive의 **`TodayBoard/today-board-state.json`** 파일로
+자동 동기화됩니다. 이 파일은 일반 드라이브 파일이라, 피클(에이전트)이 `gog drive`로
+같은 파일을 읽고 **말로 시킨 할 일을 대신 적을 수 있습니다.**
 
 - 라이브: https://wlgktlf156-max.github.io/today-board/
 - 저장소: https://github.com/wlgktlf156-max/today-board
+- 클라이언트 ID: `config.js`에 설정됨 (OAuth 2.0 웹 애플리케이션)
 
 ## 파일
 
@@ -14,50 +16,60 @@
 | --- | --- |
 | `index.html` | 화면(디자인·레이아웃) |
 | `app.js` | 상태 저장(localStorage), 캘린더 조회, 드라이브 동기화, 로그인 |
-| `config.js` | 공개 설정 — `clientId` (2단계에서 채움) |
+| `config.js` | 공개 설정 — `clientId` |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
 | `sw.js` | 앱 껍데기 오프라인 캐시 (API 응답은 캐시하지 않음) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 (apple-touch-icon 포함) |
 
-## 1단계 (완료) — 코드·배포
+## 로그인 권한
 
-- 저장소: public, `main` 브랜치, GitHub Pages(`main` / 루트)로 배포.
-- `config.js`의 `clientId`가 비어 있으면 로그인 화면에
-  **“2단계: Google OAuth 클라이언트 ID 설정 대기 중”** 안내와 함께 ID를 직접 붙여 넣어
-  시험할 수 있는 입력창이 뜹니다. (입력한 값은 그 브라우저 localStorage에만 저장)
-- 구글 연결 없이도 「오늘 내 할 일」은 이 기기에 저장되며 사용할 수 있습니다.
+| 스코프 | 쓰임 |
+| --- | --- |
+| `https://www.googleapis.com/auth/calendar.readonly` | 오늘 일정 읽기 |
+| `https://www.googleapis.com/auth/drive` | `TodayBoard` 폴더의 상태 파일 읽기·쓰기 |
 
-## 2단계 — Google Cloud OAuth 클라이언트 준비
+> `drive`는 드라이브 전체 접근 권한입니다. 앱 전용 숨김 폴더(`drive.appdata`)를 쓰면
+> 에이전트(gog)가 같은 파일을 볼 수 없어서, 같은 파일을 공유하려고 일반 폴더 + `drive`
+> 스코프를 씁니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줍니다
+> (테스트 사용자 본인 계정으로 계속 진행하면 됩니다).
 
-1. https://console.cloud.google.com 에서 프로젝트를 만듭니다.
-2. **API 및 서비스 → 라이브러리**에서 아래 두 API를 사용 설정합니다.
-   - Google Calendar API
-   - Google Drive API
-3. **OAuth 동의 화면**을 구성합니다(외부, 테스트 사용자에 본인 계정 추가).
-   - 스코프: `.../auth/calendar.readonly`, `.../auth/drive.appdata`
-4. **사용자 인증 정보 → OAuth 클라이언트 ID 만들기 → 웹 애플리케이션**
-   - 승인된 JavaScript 원본:
-     - `https://wlgktlf156-max.github.io`
-   - 승인된 리디렉션 URI (아이폰 홈 화면 앱에서 쓰는 대체 로그인 경로):
-     - `https://wlgktlf156-max.github.io/today-board/`
-5. 발급된 클라이언트 ID를 `config.js`의 `clientId`에 넣고 커밋·푸시합니다.
+## 저장 형식 — `TodayBoard/today-board-state.json`
 
-```js
-window.TODAY_BOARD_CONFIG = {
-  clientId: "000000000000-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
-};
+앱과 에이전트가 같은 파일을 고치므로, 아래 모양을 그대로 유지합니다.
+
+```json
+{
+  "updatedAt": "2026-12-04T03:00:00.000Z",
+  "todos": [
+    {
+      "id": "t-lx9f2a",
+      "date": "2026-12-04",
+      "text": "우유 사기",
+      "done": false,
+      "createdAt": "2026-12-04T02:00:00.000Z",
+      "updatedAt": "2026-12-04T02:00:00.000Z"
+    }
+  ],
+  "tombstones": { "t-old123": "2026-12-04T03:05:00.000Z" },
+  "calDone": { "2026-12-04": { "<calendarEventId>": true } }
+}
 ```
 
-> 테스트 게시 상태에서는 등록한 테스트 사용자만 로그인할 수 있습니다.
-> 계속 쓰려면 OAuth 동의 화면을 “프로덕션”으로 게시하세요(개인용은 검증 없이 게시 가능).
+- `todos`: 할 일 목록. `date`가 그 할 일이 보이는 날짜(KST)입니다.
+- `tombstones`: 지운 할 일의 id → 지운 시각. **배열에서 빼기만 하면 다른 기기의 사본이
+  되살리므로**, 지울 때는 반드시 tombstone을 남깁니다.
+- `calDone`: 날짜별로 체크한 캘린더 일정 id.
+- `updatedAt`: 파일 전체를 마지막으로 고친 시각(ISO).
+- 병합 규칙: 항목마다 `updatedAt`이 더 최신인 쪽이 이기고, tombstone이 항목보다 최신이면
+  삭제가 이깁니다. 180일 지난 날짜와 45일 지난 tombstone은 앱이 정리합니다.
 
 ## 동작 메모
 
 - 캘린더: `calendars/primary/events` (`singleEvents=true`, `orderBy=startTime`, 오늘 00:00~내일 00:00 KST)
-- 저장: 변경 즉시 `localStorage` → 1.2초 뒤 드라이브로 푸시, 앱을 열 때 드라이브와 병합
-- 병합: 항목(할 일·일정 체크)마다 갱신 시각이 최신인 쪽이 이깁니다. 삭제는 tombstone으로 전파됩니다.
+- 저장: 변경 즉시 `localStorage` → 1.2초 뒤 **원격 파일을 먼저 읽어 병합한 다음** 업로드
+  (다른 기기·에이전트가 적은 내용을 덮어쓰지 않음)
+- 앱을 열 때·새로고침할 때도 같은 방식으로 병합합니다.
 - 접근 토큰은 메모리에만 두고, 만료되면 조용히 재발급합니다.
 - 아이폰 홈 화면 앱(standalone)에서는 팝업 로그인이 막히는 경우가 있어, 실패하면 자동으로
-  페이지 이동(redirect) 방식으로 다시 시도합니다. 그때 위의 리디렉션 URI가 필요합니다.
-  (그래서 홈 화면 앱에서는 로그인 확인 화면이 한 번 더 나올 수 있습니다.)
+  페이지 이동(redirect) 방식으로 다시 시도합니다.
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js` 수정은 최대 10분 뒤 반영될 수 있습니다.

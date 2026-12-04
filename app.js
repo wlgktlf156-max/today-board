@@ -7,14 +7,14 @@
 
   var CFG = window.TODAY_BOARD_CONFIG || {};
   var SCOPE_CAL = "https://www.googleapis.com/auth/calendar.readonly";
-  var SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.appdata";
+  var SCOPE_DRIVE = "https://www.googleapis.com/auth/drive";
   var SCOPES = SCOPE_CAL + " " + SCOPE_DRIVE;
   var TZ = "Asia/Seoul";
   var DRIVE_FILE = "today-board-state.json";
+  var DRIVE_FOLDER = "TodayBoard";
   var WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 
   var LS_STATE = "today-board-state";
-  var LS_CLIENT = "today-board-client-id";
   var LS_MODE = "today-board-mode";
   var LS_GRANTED = "today-board-granted";
 
@@ -104,55 +104,110 @@
   /* ============================================================
      state (localStorage mirror of the Drive file)
      ------------------------------------------------------------------
-     { v:1, updatedAt: <ms>,
-       days: { "YYYY-MM-DD": {
-         own: { id: {t:"text", d:0|1, o:<created ms>, u:<updated ms>, del?:1} },
-         cal: { eventId: {d:0|1, u:<updated ms>} } } } }
+     Drive 파일(today-board-state.json)과 똑같은 모양으로 들고 있습니다.
+     피클(에이전트)이 같은 파일을 읽고 고칠 수 있도록 사람이 읽기 쉬운 형태입니다.
+
+     { "updatedAt": "2026-12-04T03:00:00.000Z",
+       "todos": [
+         { "id": "t-lx9f2a", "date": "2026-12-04", "text": "우유 사기",
+           "done": false, "createdAt": "2026-12-04T02:00:00.000Z",
+           "updatedAt": "2026-12-04T02:00:00.000Z" }
+       ],
+       "tombstones": { "t-lx9f2a": "2026-12-04T03:05:00.000Z" },
+       "calDone": { "2026-12-04": { "<calendarEventId>": true } } }
      ============================================================ */
 
-  var db = { v: 1, updatedAt: 0, days: {} };
+  var db = { updatedAt: 0, todos: [], tombstones: {}, calDone: {} };
   var today = kstToday();
 
-  function emptyDay() { return { own: {}, cal: {} }; }
+  /* ISO 문자열·밀리초·초 어느 쪽이 와도 밀리초로 맞춥니다 */
+  function toMs(v) {
+    if (v == null) return 0;
+    if (typeof v === "number") return v > 1e11 ? Math.round(v) : Math.round(v * 1000);
+    var s = String(v).trim();
+    if (!s) return 0;
+    if (/^\d+$/.test(s)) { var n = +s; return n > 1e11 ? n : n * 1000; }
+    var t = Date.parse(s);
+    return isNaN(t) ? 0 : t;
+  }
 
-  var _missingDay = emptyDay();
+  function iso(ms) {
+    var t = +ms || 0;
+    if (!t) return "";
+    try { return new Date(t).toISOString(); } catch (e) { return ""; }
+  }
 
-  function dayOf(date, create) {
-    var d = db.days[date];
-    if (!d && create) { d = db.days[date] = emptyDay(); }
-    return d || _missingDay;
+  function normTodo(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var text = String(raw.text == null ? "" : raw.text).trim();
+    if (!text) return null;
+    var date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || "")) ? String(raw.date) : kstToday();
+    var created = toMs(raw.createdAt) || toMs(raw.updatedAt) || 0;
+    var updated = toMs(raw.updatedAt) || created;
+    var id = String(raw.id || "").trim() || ("t-" + created.toString(36) + Math.random().toString(36).slice(2, 5));
+    var done = raw.done === true || raw.done === 1 || raw.done === "true" || raw.done === "1";
+    return { id: id, date: date, text: text, done: done ? 1 : 0, createdAt: created, updatedAt: updated };
+  }
+
+  /* 예전(앱 전용 폴더 시절) 형식 {v, updatedAt:<ms>, days:{...}} → 지금 형식 */
+  function fromLegacy(raw) {
+    var out = { updatedAt: raw.updatedAt || 0, todos: [], tombstones: {}, calDone: {} };
+    var days = (raw.days && typeof raw.days === "object") ? raw.days : {};
+    Object.keys(days).forEach(function (date) {
+      var d = days[date] || {};
+      var own = (d.own && typeof d.own === "object") ? d.own : {};
+      Object.keys(own).forEach(function (id) {
+        var it = own[id] || {};
+        if (it.del) { out.tombstones[id] = toMs(it.u) || toMs(it.o); return; }
+        if (!it.t) return;
+        out.todos.push({
+          id: id, date: date, text: String(it.t), done: it.d ? 1 : 0,
+          createdAt: toMs(it.o), updatedAt: toMs(it.u) || toMs(it.o)
+        });
+      });
+      var sc = (d.cal && typeof d.cal === "object") ? d.cal : {};
+      Object.keys(sc).forEach(function (id) {
+        var it = sc[id];
+        var on = it === 1 || (it && typeof it === "object" && (it.d === 1 || it.d === true));
+        if (!on) return;
+        out.calDone[date] = out.calDone[date] || {};
+        out.calDone[date][id] = true;
+      });
+    });
+    return out;
   }
 
   function normalizeDb(raw) {
-    var out = { v: 1, updatedAt: 0, days: {} };
+    var out = { updatedAt: 0, todos: [], tombstones: {}, calDone: {} };
     if (!raw || typeof raw !== "object") return out;
-    out.updatedAt = +raw.updatedAt || 0;
-    var days = (raw.days && typeof raw.days === "object") ? raw.days : {};
-    Object.keys(days).forEach(function (k) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
-      var src = days[k] || {};
-      var own = {}, cal = {};
-      var so = (src.own && typeof src.own === "object") ? src.own : {};
-      Object.keys(so).forEach(function (id) {
-        var it = so[id];
-        if (!it || typeof it !== "object") return;
-        var rec = {
-          t: String(it.t == null ? "" : it.t),
-          d: it.d ? 1 : 0,
-          o: +it.o || 0,
-          u: +it.u || 0
-        };
-        if (it.del) rec.del = 1;
-        own[id] = rec;
+    if (!Array.isArray(raw.todos) && raw.days && typeof raw.days === "object") raw = fromLegacy(raw);
+
+    out.updatedAt = toMs(raw.updatedAt);
+
+    var seen = {};
+    (Array.isArray(raw.todos) ? raw.todos : []).forEach(function (it) {
+      var t = normTodo(it);
+      if (!t || seen[t.id]) return;
+      seen[t.id] = 1;
+      out.todos.push(t);
+    });
+
+    var tombs = (raw.tombstones && typeof raw.tombstones === "object") ? raw.tombstones : {};
+    Object.keys(tombs).forEach(function (id) {
+      var ms = toMs(tombs[id]);
+      if (ms) out.tombstones[id] = ms;
+    });
+
+    var cd = (raw.calDone && typeof raw.calDone === "object") ? raw.calDone : {};
+    Object.keys(cd).forEach(function (d) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      var src = cd[d], m = {};
+      if (!src || typeof src !== "object") return;
+      Object.keys(src).forEach(function (id) {
+        var v = src[id];
+        if (v === true || v === 1 || (v && typeof v === "object" && (v.done === true || v.done === 1))) m[id] = true;
       });
-      var sc = (src.cal && typeof src.cal === "object") ? src.cal : {};
-      Object.keys(sc).forEach(function (id) {
-        var it = sc[id];
-        if (it === 1 || it === 0) { cal[id] = { d: +it, u: 0 }; return; }
-        if (!it || typeof it !== "object") return;
-        cal[id] = { d: it.d ? 1 : 0, u: +it.u || 0 };
-      });
-      out.days[k] = { own: own, cal: cal };
+      if (Object.keys(m).length) out.calDone[d] = m;
     });
     return out;
   }
@@ -168,92 +223,128 @@
     try { localStorage.setItem(LS_STATE, JSON.stringify(db)); } catch (e) {}
   }
 
-  function mergeMap(A, B) {
-    var out = {}, k, cur, inc, cu, iu;
-    A = A || {}; B = B || {};
-    Object.keys(A).forEach(function (x) { out[x] = A[x]; });
-    Object.keys(B).forEach(function (x) {
-      cur = out[x]; inc = B[x];
-      cu = (cur && cur.u) || 0;
-      iu = (inc && inc.u) || 0;
-      if (!cur || iu > cu) { out[x] = inc; return; }
-      if (iu === cu && cur && inc && cur.del && !inc.del) out[x] = inc;
+  /* 파일에 쓰는 모양 — 사람도 읽고 고칠 수 있게 시각은 ISO 문자열로 */
+  function serializeDb() {
+    var tombs = {};
+    Object.keys(db.tombstones).forEach(function (id) { tombs[id] = iso(db.tombstones[id]); });
+    var todos = db.todos.slice().sort(function (a, b) {
+      return (a.createdAt - b.createdAt) || a.id.localeCompare(b.id);
+    }).map(function (t) {
+      return {
+        id: t.id, date: t.date, text: t.text, done: !!t.done,
+        createdAt: iso(t.createdAt), updatedAt: iso(t.updatedAt)
+      };
     });
-    return out;
+    return {
+      updatedAt: iso(db.updatedAt || Date.now()),
+      todos: todos,
+      tombstones: tombs,
+      calDone: db.calDone
+    };
   }
 
-  /* merge two states item by item; newest write wins per item */
+  /* 두 상태를 항목(할 일·일정 체크)마다 갱신 시각이 최신인 쪽으로 합칩니다.
+     피클이 파일에 적어 둔 할 일도 여기서 그대로 살아남습니다. */
   function mergeDb(a, b) {
     a = normalizeDb(a); b = normalizeDb(b);
-    var out = { v: 1, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0), days: {} };
-    var keys = {};
-    Object.keys(a.days).forEach(function (k) { keys[k] = 1; });
-    Object.keys(b.days).forEach(function (k) { keys[k] = 1; });
-    var cutoff = shiftDate(kstToday(), -180);
-    Object.keys(keys).forEach(function (k) {
-      if (k < cutoff) return;                       /* keep the file small */
-      var A = a.days[k] || {}, B = b.days[k] || {};
-      var day = { own: mergeMap(A.own, B.own), cal: mergeMap(A.cal, B.cal) };
-      var tcut = stamp() - 45 * 86400000;
-      Object.keys(day.own).forEach(function (id) {
-        var it = day.own[id];
-        if (it.del && !(it.u > tcut)) delete day.own[id];  /* drop old tombstones */
-      });
-      out.days[k] = day;
+
+    var map = {}, order = [];
+    a.todos.forEach(function (t) { if (!map[t.id]) order.push(t.id); map[t.id] = t; });
+    b.todos.forEach(function (t) {
+      var cur = map[t.id];
+      if (!cur) { order.push(t.id); map[t.id] = t; return; }
+      if (t.updatedAt > cur.updatedAt) map[t.id] = t;
     });
+
+    var tombs = {};
+    [a.tombstones, b.tombstones].forEach(function (src) {
+      Object.keys(src).forEach(function (id) { tombs[id] = Math.max(tombs[id] || 0, src[id]); });
+    });
+
+    var out = { updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0), todos: [], tombstones: {}, calDone: {} };
+    var cutoff = shiftDate(kstToday(), -180);
+    var tombKeep = stamp() - 45 * 86400000;
+
+    order.forEach(function (id) {
+      var t = map[id];
+      if (!t) return;
+      if (tombs[id] && tombs[id] >= t.updatedAt) return;   /* 지운 항목 */
+      if (t.date && t.date < cutoff) return;               /* 오래된 날짜는 파일에서 뺌 */
+      out.todos.push(t);
+    });
+
+    var alive = {};
+    out.todos.forEach(function (t) { alive[t.id] = 1; });
+    Object.keys(tombs).forEach(function (id) {
+      if (tombs[id] > tombKeep && !alive[id]) out.tombstones[id] = tombs[id];
+    });
+
+    [a.calDone, b.calDone].forEach(function (src) {
+      Object.keys(src).forEach(function (d) {
+        if (d < cutoff) return;
+        out.calDone[d] = out.calDone[d] || {};
+        Object.keys(src[d]).forEach(function (id) { if (src[d][id]) out.calDone[d][id] = true; });
+      });
+    });
+
     return out;
   }
 
   /* ---- own todos ---- */
 
   function ownItems(date) {
-    var d = dayOf(date, false), out = [];
-    Object.keys(d.own).forEach(function (id) {
-      var it = d.own[id];
-      if (!it || !it.t || it.del) return;
-      out.push({ id: id, t: it.t, d: it.d, o: it.o });
+    var out = [];
+    db.todos.forEach(function (t) {
+      if (t.date === date) out.push({ id: t.id, t: t.text, d: t.done, o: t.createdAt });
     });
     out.sort(function (a, b) { return (a.o - b.o) || a.id.localeCompare(b.id); });
     return out;
   }
 
+  function findTodo(id) {
+    for (var i = 0; i < db.todos.length; i++) if (db.todos[i].id === id) return db.todos[i];
+    return null;
+  }
+
   function addOwn(text) {
-    var id = stamp().toString(36) + Math.random().toString(36).slice(2, 6);
-    var d = dayOf(today, true);
     var s = stamp();
-    d.own[id] = { t: text, d: 0, o: s, u: s };
+    var id = "t-" + s.toString(36) + Math.random().toString(36).slice(2, 5);
+    db.todos.push({ id: id, date: today, text: text, done: 0, createdAt: s, updatedAt: s });
     saveDb();
     return id;
   }
 
   function toggleOwn(id, on) {
-    var d = dayOf(today, true);
-    var it = d.own[id];
+    var it = findTodo(id);
     if (!it) return;
-    it.d = on ? 1 : 0;
-    it.u = stamp();
+    it.done = on ? 1 : 0;
+    it.updatedAt = stamp();
     saveDb();
   }
 
   function delOwn(id) {
-    var d = dayOf(today, true);
-    var it = d.own[id];
+    var it = findTodo(id);
     if (!it) return;
-    it.del = 1;
-    it.u = stamp();
+    db.todos = db.todos.filter(function (x) { return x.id !== id; });
+    db.tombstones[id] = stamp();
     saveDb();
   }
 
   /* ---- calendar done ticks ---- */
 
   function calDone(id) {
-    var c = dayOf(today, false).cal[id];
-    return !!(c && c.d);
+    return !!(db.calDone[today] && db.calDone[today][id]);
   }
 
   function setCalDone(id, on) {
-    var d = dayOf(today, true);
-    d.cal[id] = { d: on ? 1 : 0, u: stamp() };
+    var m = db.calDone[today];
+    if (on) {
+      if (!m) m = db.calDone[today] = {};
+      m[id] = true;
+    } else if (m) {
+      delete m[id];
+      if (!Object.keys(m).length) delete db.calDone[today];
+    }
     saveDb();
   }
 
@@ -267,7 +358,7 @@
      Google auth (GIS token client)
      ============================================================ */
 
-  var clientId = String(lsGet(LS_CLIENT) || CFG.clientId || "").trim();
+  var clientId = String(CFG.clientId || "").trim();
   var mode = String(lsGet(LS_MODE) || "");         /* "" | "local" | "google" */
   var token = null;
   var tokenExp = 0;
@@ -319,7 +410,10 @@
               tokenClient = null;
               var ok = true;
               try {
-                if (resp.scope) ok = resp.scope.indexOf(SCOPE_CAL) !== -1 && resp.scope.indexOf(SCOPE_DRIVE) !== -1;
+                if (resp.scope) {
+                  var got = String(resp.scope).split(/\s+/);
+                  ok = got.indexOf(SCOPE_CAL) !== -1 && got.indexOf(SCOPE_DRIVE) !== -1;
+                }
               } catch (e) {}
               resolve({ resp: resp, allScopes: ok });
             } else {
@@ -437,32 +531,72 @@
   }
 
   /* ============================================================
-     Google Drive (appDataFolder sync)
+     Google Drive (TodayBoard/today-board-state.json)
+     ------------------------------------------------------------------
+     앱 전용 숨김 폴더(appDataFolder)가 아니라 동현 님 드라이브의 일반 폴더
+     TodayBoard 에 저장합니다. 그래야 피클(에이전트)이 gog drive 로 같은
+     파일을 읽고, 말로 시킨 할 일을 대신 적을 수 있습니다.
      ============================================================ */
 
   var driveFileId = null;
+  var driveFolderId = null;
 
-  function driveEnsureFile() {
-    if (driveFileId) return Promise.resolve(driveFileId);
-    var q = encodeURIComponent("name = '" + DRIVE_FILE + "' and trashed = false");
-    var url = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder"
-      + "&fields=" + encodeURIComponent("files(id,name,modifiedTime)")
-      + "&q=" + q;
+  function driveList(q, fields) {
+    var url = "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=20"
+      + "&orderBy=" + encodeURIComponent("modifiedTime desc")
+      + "&fields=" + encodeURIComponent("files(" + fields + ")")
+      + "&q=" + encodeURIComponent(q);
     return api(url).then(function (r) { return r.json(); }).then(function (j) {
-      var f = (j && j.files && j.files[0]) || null;
-      if (f && f.id) { driveFileId = f.id; return driveFileId; }
-      return driveCreateFile();
+      return (j && j.files) || [];
     });
   }
 
-  function driveCreateFile() {
+  function driveEnsureFolder() {
+    if (driveFolderId) return Promise.resolve(driveFolderId);
+    var q = "name = '" + DRIVE_FOLDER + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+    return driveList(q, "id,name").then(function (files) {
+      if (files.length) { driveFolderId = files[0].id; return driveFolderId; }
+      return api("https://www.googleapis.com/drive/v3/files?fields=id", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=UTF-8" },
+        body: JSON.stringify({ name: DRIVE_FOLDER, mimeType: "application/vnd.google-apps.folder" })
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        driveFolderId = j && j.id;
+        return driveFolderId;
+      });
+    });
+  }
+
+  function driveEnsureFile() {
+    if (driveFileId) return Promise.resolve(driveFileId);
+    return driveEnsureFolder().then(function (folderId) {
+      var q = "name = '" + DRIVE_FILE + "' and trashed = false and mimeType != 'application/vnd.google-apps.folder'";
+      return driveList(q, "id,name,parents,modifiedTime").then(function (files) {
+        if (files.length) {
+          var pick = files[0];
+          for (var i = 0; i < files.length; i++) {
+            if ((files[i].parents || []).indexOf(folderId) !== -1) { pick = files[i]; break; }
+          }
+          driveFileId = pick.id;
+          return driveFileId;
+        }
+        return driveCreateFile(folderId);
+      });
+    });
+  }
+
+  function driveCreateFile(folderId) {
     var boundary = "tb" + Date.now().toString(36);
-    var meta = JSON.stringify({ name: DRIVE_FILE, parents: ["appDataFolder"], mimeType: "application/json" });
+    var meta = JSON.stringify({
+      name: DRIVE_FILE,
+      parents: folderId ? [folderId] : [],
+      mimeType: "application/json"
+    });
     var payload = "--" + boundary + "\r\n"
       + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
       + meta + "\r\n--" + boundary + "\r\n"
       + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-      + JSON.stringify(db) + "\r\n--" + boundary + "--";
+      + JSON.stringify(serializeDb()) + "\r\n--" + boundary + "--";
     var url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
     return api(url, {
       method: "POST",
@@ -493,7 +627,7 @@
       return api(url, {
         method: "PATCH",
         headers: { "Content-Type": "application/json; charset=UTF-8" },
-        body: JSON.stringify(db)
+        body: JSON.stringify(serializeDb())
       }).then(function () { return true; });
     });
   }
@@ -505,7 +639,6 @@
   var sync = { state: "local", msg: "", lastAt: 0 };
   var pullPromise = null;
   var pushTimer = null;
-  var pushing = false;
 
   function setSync(state, msg) {
     sync.state = state;
@@ -547,17 +680,8 @@
   function schedulePush() {
     if (mode !== "google" || !token) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(function () {
-      if (pushing) return;
-      pushing = true;
-      setSync("syncing");
-      driveWrite().then(function () {
-        sync.lastAt = Date.now();
-        setSync("idle");
-      }).catch(function (err) {
-        setSync(syncFailureState(err));
-      }).then(function () { pushing = false; });
-    }, 1200);
+    /* 올리기 전에 원격을 먼저 합쳐, 다른 기기·피클이 적은 내용을 덮어쓰지 않게 합니다 */
+    pushTimer = setTimeout(function () { fullSync(); }, 1200);
   }
 
   /* ============================================================
@@ -695,29 +819,22 @@
 
   function gateMessage() {
     if (!clientId) {
-      $("gateMsg").innerHTML = "<b>2단계: Google OAuth 클라이언트 ID 설정 대기 중</b><br>"
-        + "앱은 이미 인터넷에 올라가 있어요. Google Cloud에서 OAuth 클라이언트 ID를 만들면 아래에 붙여 넣어 바로 연결할 수 있습니다. "
-        + "그전에도 「오늘 내 할 일」은 이 기기에 저장되며 그대로 쓸 수 있어요.";
-      $("gateFine").textContent = "클라이언트 ID는 비밀 값이 아니며 이 페이지 소스에 그대로 들어갑니다. 승인된 JavaScript 원본에는 이 사이트의 주소(origin)를 등록해야 합니다.";
+      $("gateMsg").innerHTML = "앱 설정(config.js)에 <b>Google OAuth 클라이언트 ID</b>가 없어 로그인할 수 없어요.";
+      $("gateFine").textContent = "클라이언트 ID를 채워 배포하면 이 화면에 「Google로 로그인」 버튼이 나타납니다.";
       $("signInBtn").hidden = true;
-      $("gateClient").hidden = false;
-      $("switchClientBtn").hidden = true;
       $("localBtn").textContent = "구글 연결 없이 로컬로 먼저 쓰기";
       return;
     }
-    $("gateMsg").innerHTML = "Google 계정으로 연결하면 <b>오늘 캘린더 일정</b>을 불러오고, "
-      + "할 일과 체크 상태를 드라이브의 앱 전용 폴더에 저장해 <b>아이폰과 맥북에서 같은 목록</b>을 봅니다.";
-    $("gateFine").textContent = "요청 권한은 캘린더 읽기와 이 앱 전용 드라이브 폴더(drive.appdata) 두 가지입니다. 메일·파일 목록 등 다른 데이터는 읽지 않습니다.";
+    $("gateMsg").innerHTML = "Google 계정으로 로그인하면 <b>오늘 캘린더 일정</b>을 불러오고, "
+      + "할 일과 체크 상태를 드라이브의 <b>TodayBoard 폴더</b>에 저장해 아이폰과 맥북에서 같은 목록을 봅니다.";
+    $("gateFine").textContent = "요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지입니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요.";
     $("signInBtn").hidden = false;
-    $("gateClient").hidden = true;
-    $("switchClientBtn").hidden = false;
+    $("signInBtn").textContent = (mode === "google" && token) ? "Google 계정 다시 연결" : "Google로 로그인";
     $("localBtn").textContent = mode === "local" ? "그냥 로컬로 계속 쓰기" : "구글 연결 없이 로컬로 먼저 쓰기";
-    if (mode === "google" && token) $("signInBtn").textContent = "Google 계정 다시 연결";
   }
 
   function openGate() {
     $("gateErr").classList.remove("show");
-    $("clientInput").value = clientId || "";
     gateMessage();
     $("gate").hidden = false;
   }
@@ -857,36 +974,12 @@
     });
   });
 
-  $("useClientBtn").addEventListener("click", function () {
-    var v = ($("clientInput").value || "").trim();
-    if (!v) { gateError("클라이언트 ID를 붙여 넣어 주세요."); return; }
-    if (v.indexOf(".apps.googleusercontent.com") === -1) {
-      gateError("클라이언트 ID 형식이 아니에요. …apps.googleusercontent.com 으로 끝나는 값을 넣어 주세요.");
-      return;
-    }
-    clientId = v;
-    lsSet(LS_CLIENT, v);
-    $("gateErr").classList.remove("show");
-    gateMessage();
-    if (mode !== "google") {
-      var btn = $("signInBtn");
-      btn.disabled = true;
-      requestToken().then(function (r) { btn.disabled = false; onConnected(r.allScopes); })
-        .catch(function (err) { btn.disabled = false; gateError(tokenErrorText(err)); });
-    }
-  });
-
   $("localBtn").addEventListener("click", function () {
     mode = "local";
     lsSet(LS_MODE, "local");
     closeGate();
     renderAll();
     if (!ownItems(today).length) toast("내 할 일은 이 기기에 저장돼요");
-  });
-
-  $("switchClientBtn").addEventListener("click", function () {
-    $("gateClient").hidden = !$("gateClient").hidden;
-    $("clientInput").value = clientId || "";
   });
 
   function tokenErrorText(err) {
