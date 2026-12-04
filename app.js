@@ -807,7 +807,7 @@
         + (done ? " checked" : "") + ' aria-label="' + esc(ev.summary) + '">'
         + '<div class="body"><div class="title">' + esc(ev.summary) + '</div>'
         + '<div class="meta">' + meta + '</div>'
-        + (ev.description ? '<div class="desc">' + esc(ev.description) + '</div>' : "")'
+        + (ev.description ? '<div class="desc">' + esc(ev.description) + '</div>' : "")
         + '</div></div>';
     }
     box.innerHTML = html;
