@@ -1,14 +1,21 @@
-# 오늘 할 일 (today-board)
+# 수집함 (today-board)
 
-김동현 님의 개인용 「오늘 할 일」 PWA.
-오늘의 **구글 캘린더 일정**과 **내가 적은 할 일**을 한 화면에서 보고 체크합니다.
-아이폰·맥북 어디서 체크해도 Google Drive의 **`TodayBoard/today-board-state.json`** 파일로
-자동 동기화됩니다. 이 파일은 일반 드라이브 파일이라, 피클(에이전트)이 `gog drive`로
-같은 파일을 읽고 **말로 시킨 할 일을 대신 적을 수 있습니다.**
+김동현 님의 개인용 **수집함(inbox)** PWA.
+떠오르는 것을 1초 만에 툭 던져 넣어 두면, 밤 11시에 피클(에이전트)이 Google Drive 파일을 읽어
+노션 SECOND BRAIN OS 규격으로 정리하고 처리된 항목은 수집함에서 사라집니다.
+오늘의 **구글 캘린더 일정**은 옆(좁은 화면에서는 아래)에 보조로 함께 보여 줍니다.
 
 - 라이브: https://wlgktlf156-max.github.io/today-board/
 - 저장소: https://github.com/wlgktlf156-max/today-board
-- 클라이언트 ID: `config.js`에 설정됨 (OAuth 2.0 웹 애플리케이션)
+- 저장 파일: Google Drive `TodayBoard/today-board-state.json`
+  (https://drive.google.com/file/d/1ibW38cIBqTrmtkJs3L6VRn8ifGGEk0gR/view)
+- 에이전트용 도구: `today-board-sync/tb.py`
+
+## 화면
+
+- **위쪽 큰 입력창**: 항상 포커스. Enter로 바로 담기(줄바꿈은 Shift+Enter), 담은 뒤 입력창은 비워지고 포커스가 유지됩니다.
+- **수집함 목록**: 아직 처리 안 된 항목만 **최신순**. 담은 시각 표시, × 로 삭제. 완료 체크는 없습니다(수집 단계에는 완료가 없음).
+- **오늘 일정**: 오른쪽(820px 미만에서는 아래)에 작게. 체크는 캘린더 일정에만 있습니다.
 
 ## 파일
 
@@ -19,57 +26,58 @@
 | `config.js` | 공개 설정 — `clientId` |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
 | `sw.js` | 앱 껍데기 오프라인 캐시 (API 응답은 캐시하지 않음) |
-| `icon-192.png`, `icon-512.png` | 앱 아이콘 (apple-touch-icon 포함) |
+| `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 로그인 권한
 
 | 스코프 | 쓰임 |
 | --- | --- |
 | `https://www.googleapis.com/auth/calendar.readonly` | 오늘 일정 읽기 |
-| `https://www.googleapis.com/auth/drive` | `TodayBoard` 폴더의 상태 파일 읽기·쓰기 |
+| `https://www.googleapis.com/auth/drive` | 위 상태 파일 읽기·쓰기 |
 
 > `drive`는 드라이브 전체 접근 권한입니다. 앱 전용 숨김 폴더(`drive.appdata`)를 쓰면
 > 에이전트(gog)가 같은 파일을 볼 수 없어서, 같은 파일을 공유하려고 일반 폴더 + `drive`
-> 스코프를 씁니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줍니다
-> (테스트 사용자 본인 계정으로 계속 진행하면 됩니다).
+> 스코프를 씁니다. OAuth 동의 화면은 **테스트 중**이고 테스트 사용자에 본인 계정이 들어 있습니다.
+> 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줍니다.
 
 ## 저장 형식 — `TodayBoard/today-board-state.json`
 
-앱과 에이전트가 같은 파일을 고치므로, 아래 모양을 그대로 유지합니다.
+앱과 에이전트가 같은 파일을 고치므로 아래 모양을 유지합니다.
 
 ```json
 {
-  "updatedAt": "2026-12-04T03:00:00.000Z",
-  "todos": [
-    {
-      "id": "t-lx9f2a",
-      "date": "2026-12-04",
-      "text": "우유 사기",
-      "done": false,
-      "createdAt": "2026-12-04T02:00:00.000Z",
-      "updatedAt": "2026-12-04T02:00:00.000Z"
-    }
+  "updatedAt": "2026-12-04T03:14:38Z",
+  "inbox": [
+    { "id": "8f14e45f-ceea-467a-9c2b-5a1f2c3d4e5f", "text": "우유 사기",
+      "createdAt": "2026-12-04T03:10:00Z", "processedAt": null }
   ],
-  "tombstones": { "t-old123": "2026-12-04T03:05:00.000Z" },
-  "calDone": { "2026-12-04": { "<calendarEventId>": true } }
+  "done": [
+    { "id": "b2c1...", "text": "은행 가기",
+      "createdAt": "2026-12-03T12:00:00Z", "processedAt": "2026-12-03T14:00:00Z" }
+  ],
+  "calDone": { "2026-12-04": { "<calendarEventId>": { "done": true, "updatedAt": "2026-12-04T03:12:00Z" } } }
 }
 ```
 
-- `todos`: 할 일 목록. `date`가 그 할 일이 보이는 날짜(KST)입니다.
-- `tombstones`: 지운 할 일의 id → 지운 시각. **배열에서 빼기만 하면 다른 기기의 사본이
-  되살리므로**, 지울 때는 반드시 tombstone을 남깁니다.
-- `calDone`: 날짜별로 체크한 캘린더 일정 id.
-- `updatedAt`: 파일 전체를 마지막으로 고친 시각(ISO).
-- 병합 규칙: 항목마다 `updatedAt`이 더 최신인 쪽이 이기고, tombstone이 항목보다 최신이면
-  삭제가 이깁니다. 180일 지난 날짜와 45일 지난 tombstone은 앱이 정리합니다.
+- `inbox`: 담긴 것. `processedAt`이 `null`이면 아직 처리 전(화면에 보임).
+- `done`: 피클이 처리한 것(`processedAt` 채워짐). 앱 화면에는 나오지 않습니다.
+- `calDone`: 날짜별 캘린더 일정 체크. 일정 id마다 `done`·`updatedAt`을 둬서, 체크를 푸는 것도 다른 기기로 전파됩니다.
+- `updatedAt`: 파일 전체를 마지막으로 고친 시각.
+
+## 병합 규칙 (앱 ↔ 에이전트)
+
+앱은 저장하기 전에 **원격 파일을 먼저 읽고 합칩니다.**
+
+- 마지막으로 본 원격 항목 목록(`base`)을 브라우저에 기억해 두고, 3방향으로 비교합니다.
+  한쪽에서 지운 항목은 다른 쪽에서 되살아나지 않고, 다른 기기·피클이 새로 담은 항목은 유지됩니다.
+- `processedAt`이 채워진 항목은 화면에서 숨기고, 앱이 저장할 때 `processedAt`을 지우지 않습니다.
+- `done`은 30일, 처리된 `inbox` 항목은 120일이 지나면 파일에서 정리합니다.
+- 예전 형식(`todos[]` 또는 `days{...}`) 데이터가 남아 있으면 읽을 때 `inbox`로 옮깁니다.
 
 ## 동작 메모
 
 - 캘린더: `calendars/primary/events` (`singleEvents=true`, `orderBy=startTime`, 오늘 00:00~내일 00:00 KST)
-- 저장: 변경 즉시 `localStorage` → 1.2초 뒤 **원격 파일을 먼저 읽어 병합한 다음** 업로드
-  (다른 기기·에이전트가 적은 내용을 덮어쓰지 않음)
-- 앱을 열 때·새로고침할 때도 같은 방식으로 병합합니다.
+- 저장: 입력 즉시 `localStorage` → 1초 뒤 원격 병합 후 업로드
 - 접근 토큰은 메모리에만 두고, 만료되면 조용히 재발급합니다.
-- 아이폰 홈 화면 앱(standalone)에서는 팝업 로그인이 막히는 경우가 있어, 실패하면 자동으로
-  페이지 이동(redirect) 방식으로 다시 시도합니다.
+- 아이폰 홈 화면 앱(standalone)에서는 팝업 로그인이 막히면 자동으로 페이지 이동(redirect) 방식으로 다시 시도합니다.
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js` 수정은 최대 10분 뒤 반영될 수 있습니다.

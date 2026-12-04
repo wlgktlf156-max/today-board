@@ -1,7 +1,7 @@
 {
-  "name": "오늘 할 일",
-  "short_name": "오늘 할 일",
-  "description": "오늘 구글 캘린더 일정과 내 할 일을 한 화면에서 확인하고 체크합니다.",
+  "name": "수집함",
+  "short_name": "수집함",
+  "description": "떠오르는 대로 담아 두는 수집함. 밤에 피클이 읽어 노션으로 정리합니다.",
   "lang": "ko",
   "dir": "ltr",
   "start_url": "./",

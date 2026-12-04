@@ -9,9 +9,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="오늘 할 일">
+<meta name="apple-mobile-web-app-title" content="수집함">
 <meta name="robots" content="noindex">
-<title>오늘 할 일</title>
+<title>수집함</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -36,20 +36,18 @@
     font-family:'Pretendard',-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;
     font-size:15px; line-height:1.5; letter-spacing:-0.01em;
     -webkit-font-smoothing:antialiased;
-    padding:22px 16px calc(118px + env(safe-area-inset-bottom));
+    padding:20px 16px calc(104px + env(safe-area-inset-bottom));
     min-height:100vh;
   }
-  .page{max-width:1040px;margin:0 auto}
+  .page{max-width:940px;margin:0 auto}
 
   /* header */
-  .head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin:2px 3px 18px}
+  .head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin:2px 3px 14px}
   .date{margin:0 0 3px;font-size:13px;font-weight:600;color:var(--sub);letter-spacing:0}
-  h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-0.035em;line-height:1.2}
-  .prog{margin-top:11px;display:flex;align-items:center;gap:10px}
-  .track{width:120px;height:5px;border-radius:99px;background:var(--track);overflow:hidden;flex:0 0 auto}
-  .track i{display:block;height:100%;width:0;border-radius:99px;background:var(--accent);transition:width .4s cubic-bezier(.2,.7,.3,1)}
-  .prog span{font-size:12.5px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
-  .hact{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  h1{margin:0;font-size:27px;font-weight:700;letter-spacing:-0.04em;line-height:1.15}
+  .sub{margin:8px 0 0;font-size:13px;color:var(--sub);line-height:1.45}
+  .sub b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .hact{display:flex;align-items:center;gap:8px;flex:0 0 auto;padding-top:4px}
   .refresh{width:42px;height:42px;flex:0 0 auto;border-radius:13px;border:1px solid var(--line);
     background:var(--card);color:var(--sub);display:grid;place-items:center;cursor:pointer;
     box-shadow:var(--shadow);padding:0;-webkit-tap-highlight-color:transparent}
@@ -67,17 +65,35 @@
     cursor:pointer;white-space:nowrap;-webkit-tap-highlight-color:transparent}
   .connect:active{transform:scale(.97)}
 
+  /* capture */
+  .capture{background:var(--card);border:1px solid var(--line);border-radius:20px;
+    box-shadow:var(--shadow);padding:6px 6px 6px 4px;margin-bottom:14px}
+  .capture form{display:flex;align-items:flex-end;gap:8px;padding:10px 10px 10px 14px}
+  .capture textarea{
+    flex:1;min-width:0;border:0;background:transparent;color:var(--ink);
+    font:inherit;font-size:17px;line-height:1.45;letter-spacing:-0.015em;
+    padding:6px 0;outline:none;resize:none;overflow:hidden;max-height:180px;
+    font-weight:500}
+  .capture textarea::placeholder{color:var(--faint);font-weight:400}
+  .capture button{flex:0 0 auto;height:44px;padding:0 18px;border-radius:14px;border:1px solid var(--accent);
+    background:var(--accent);color:#fff;font:inherit;font-size:14.5px;font-weight:600;cursor:pointer;
+    -webkit-tap-highlight-color:transparent}
+  .capture button:active{transform:scale(.98)}
+  .capture button[disabled]{opacity:.5;cursor:default}
+  .capture-tip{margin:0 1px 16px;font-size:12px;color:var(--faint);padding-left:6px}
+
   /* layout */
   .grid{display:grid;gap:14px;align-items:start}
   @media (min-width:820px){
-    .grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+    .grid{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px}
     body{padding-left:26px;padding-right:26px}
+    .capture form{padding:12px 12px 12px 16px}
   }
 
   /* card */
   .card{background:var(--card);border:1px solid var(--line);border-radius:18px;
-    padding:16px 16px 10px;box-shadow:var(--shadow);min-width:0}
-  .card-head{display:flex;align-items:center;gap:7px;margin:0 0 4px}
+    padding:14px 16px 8px;box-shadow:var(--shadow);min-width:0}
+  .card-head{display:flex;align-items:center;gap:7px;margin:0 0 2px}
   .card-head h2{margin:0;font-size:13px;font-weight:600;color:var(--sub);letter-spacing:-0.005em}
   .count{font-size:11.5px;font-weight:600;color:var(--faint);background:var(--bg);
     border-radius:99px;padding:1px 7px;font-variant-numeric:tabular-nums}
@@ -87,38 +103,30 @@
   .row{display:flex;gap:11px;align-items:flex-start;padding:11px 1px;border-top:1px solid var(--line)}
   .row:first-child{border-top:0}
   .row .body{flex:1;min-width:0}
-  .row .title{font-size:14.5px;line-height:1.45;word-break:keep-all;overflow-wrap:anywhere}
+  .row .title{font-size:15px;line-height:1.45;word-break:keep-all;overflow-wrap:anywhere}
+  .row .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:3px;font-size:12px;color:var(--faint)}
+  .row .meta .t{font-variant-numeric:tabular-nums}
   .row.done .title{color:var(--faint);text-decoration:line-through;text-decoration-thickness:1px}
-  .row .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;font-size:12.5px;color:var(--sub)}
-  .row .meta .t{font-variant-numeric:tabular-nums;font-weight:600;color:var(--sub)}
+  .row.done .meta{opacity:.7}
   .desc{margin-top:5px;font-size:12.5px;color:var(--sub);line-height:1.5;
     display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  .row.done .meta,.row.done .desc{opacity:.7}
 
-  /* checkbox */
+  /* checkbox (calendar ticks only) */
   .chk{-webkit-appearance:none;appearance:none;margin:0;flex:0 0 auto;
     width:20px;height:20px;border-radius:7px;border:1.5px solid var(--faint);
     background:transparent;position:relative;cursor:pointer;
-    transition:background .16s,border-color .16s;margin-top:1px}
+    transition:background .16s,border-color .16s;margin-top:2px}
   .chk:checked{background:var(--accent);border-color:var(--accent)}
   .chk:checked::after{content:'';position:absolute;left:6px;top:3px;width:5px;height:9px;
     border:2px solid var(--chk);border-top:0;border-left:0;transform:rotate(42deg)}
 
-  /* own list */
-  .del{flex:0 0 auto;align-self:center;width:28px;height:28px;border:0;background:transparent;
-    color:var(--faint);font-size:18px;line-height:1;cursor:pointer;border-radius:9px;
-    padding:0;-webkit-tap-highlight-color:transparent;opacity:.75}
+  /* delete */
+  .del{flex:0 0 auto;align-self:center;width:30px;height:30px;border:0;background:transparent;
+    color:var(--faint);font-size:17px;line-height:1;cursor:pointer;border-radius:9px;
+    padding:0;-webkit-tap-highlight-color:transparent;opacity:.7}
   .del:active{background:var(--accent-soft);color:var(--ink);opacity:1}
-  .add{display:flex;gap:8px;align-items:center;margin:6px 0 6px;padding-top:10px;border-top:1px solid var(--line)}
-  .add input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);
-    font:inherit;font-size:14.5px;padding:8px 1px;outline:none}
-  .add input::placeholder{color:var(--faint)}
-  .add button{flex:0 0 auto;width:36px;height:36px;border-radius:11px;border:1px solid var(--line);
-    background:var(--card);color:var(--ink);font-size:19px;line-height:1;cursor:pointer;
-    padding:0;-webkit-tap-highlight-color:transparent}
-  .add button:active{background:var(--accent-soft);border-color:var(--accent-soft)}
 
-  .empty{margin:12px 1px 16px;font-size:13.5px;color:var(--faint);line-height:1.5}
+  .empty{margin:12px 1px 16px;font-size:13.5px;color:var(--faint);line-height:1.55}
   .empty .inline{margin-top:9px}
   .mini{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 13px;border-radius:10px;
     border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:12.5px;
@@ -140,14 +148,14 @@
   .sync-pill.busy .sdot{animation:pulse 1s ease-in-out infinite;opacity:1}
   @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
 
-  /* gate (setup / sign-in) */
+  /* gate (sign-in) */
   .gate{position:fixed;inset:0;z-index:60;background:var(--bg);overflow-y:auto;
     display:grid;place-items:center;padding:28px 18px calc(28px + env(safe-area-inset-bottom))}
   .gate[hidden]{display:none}
   .gate-card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);
     border-radius:22px;padding:26px 22px 22px;box-shadow:var(--shadow)}
   .gate-icon{width:46px;height:46px;border-radius:14px;background:var(--accent);color:#fff;
-    display:grid;place-items:center;font-size:24px;font-weight:700;line-height:1;margin-bottom:16px}
+    display:grid;place-items:center;font-size:23px;font-weight:700;line-height:1;margin-bottom:16px}
   .gate-card h2{margin:0 0 8px;font-size:21px;font-weight:700;letter-spacing:-0.03em}
   .gate-msg{margin:0 0 18px;font-size:14px;line-height:1.6;color:var(--sub);word-break:keep-all}
   .gate-msg b{color:var(--ink);font-weight:600}
@@ -180,11 +188,8 @@
   <header class="head">
     <div>
       <p class="date" id="dateLabel">오늘</p>
-      <h1>오늘 할 일</h1>
-      <div class="prog">
-        <div class="track"><i id="progBar"></i></div>
-        <span id="progText" aria-live="polite">완료 0 / 전체 0</span>
-      </div>
+      <h1>수집함</h1>
+      <p class="sub" id="subLabel">떠오르는 대로 적어 두면 피클이 밤에 정리해요</p>
     </div>
     <div class="hact">
       <button class="connect" id="connectBtn" type="button" hidden>구글 연결</button>
@@ -195,23 +200,25 @@
     </div>
   </header>
 
+  <section class="capture">
+    <form id="captureForm" autocomplete="off">
+      <textarea id="captureInput" rows="1" maxlength="500" enterkeyhint="send"
+                placeholder="지금 떠오른 것, 그냥 던져 두세요" aria-label="수집함에 적기"></textarea>
+      <button type="submit" id="captureBtn">담기</button>
+    </form>
+  </section>
+  <p class="capture-tip" id="captureTip">Enter로 바로 담기 · 줄바꿈은 Shift+Enter</p>
+
   <main class="grid">
+    <section class="card">
+      <div class="card-head"><h2>수집함</h2><span class="count" id="inboxCount">0</span></div>
+      <div class="list" id="inboxList"></div>
+    </section>
 
     <section class="card">
       <div class="card-head"><h2>오늘 일정</h2><span class="count" id="calCount">0</span></div>
       <div class="list" id="eventList"></div>
     </section>
-
-    <section class="card">
-      <div class="card-head"><h2>오늘 내 할 일</h2><span class="count" id="ownCount">0</span></div>
-      <div class="list" id="ownList"></div>
-      <form class="add" id="addForm" autocomplete="off">
-        <input id="addInput" type="text" maxlength="120" enterkeyhint="done"
-               placeholder="할 일을 적고 Enter" aria-label="할 일 추가">
-        <button type="submit" aria-label="추가">＋</button>
-      </form>
-    </section>
-
   </main>
 
 </div>
@@ -226,8 +233,8 @@
 <div class="gate" id="gate" hidden>
   <div class="gate-card">
     <div class="gate-icon" aria-hidden="true">✓</div>
-    <h2>오늘 할 일</h2>
-    <p class="gate-msg" id="gateMsg">오늘 캘린더 일정과 내 할 일을 한 화면에서 봅니다.</p>
+    <h2>수집함</h2>
+    <p class="gate-msg" id="gateMsg">떠오르는 대로 적어 두면 피클이 밤에 정리해 노션으로 옮깁니다.</p>
     <button class="btn primary" id="signInBtn" type="button" hidden>Google로 로그인</button>
     <button class="btn ghost" id="localBtn" type="button">구글 연결 없이 로컬로 먼저 쓰기</button>
     <p class="gate-err" id="gateErr"></p>

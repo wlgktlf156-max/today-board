@@ -17,6 +17,7 @@
   var LS_STATE = "today-board-state";
   var LS_MODE = "today-board-mode";
   var LS_GRANTED = "today-board-granted";
+  var LS_BASE = "today-board-sync-base";
 
   /* ============================================================
      small utils
@@ -29,8 +30,6 @@
       return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
     });
   }
-
-  function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
   var lastStamp = 0;
   function stamp() {
@@ -58,6 +57,23 @@
     var y = +p[0], m = +p[1], d = +p[2];
     var wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
     return m + "월 " + d + "일 " + WEEK[wd] + "요일";
+  }
+
+  /* ISO·밀리초·초 어느 쪽이 와도 밀리초로 */
+  function toMs(v) {
+    if (v == null) return 0;
+    if (typeof v === "number") return v > 1e11 ? Math.round(v) : Math.round(v * 1000);
+    var s = String(v).trim();
+    if (!s) return 0;
+    if (/^\d+$/.test(s)) { var n = +s; return n > 1e11 ? n : n * 1000; }
+    var t = Date.parse(s);
+    return isNaN(t) ? 0 : t;
+  }
+
+  function iso(ms) {
+    var t = +ms || 0;
+    if (!t) return null;
+    try { return new Date(t).toISOString(); } catch (e) { return null; }
   }
 
   function hm(dt) {
@@ -101,69 +117,65 @@
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 
-  /* ============================================================
-     state (localStorage mirror of the Drive file)
-     ------------------------------------------------------------------
-     Drive 파일(today-board-state.json)과 똑같은 모양으로 들고 있습니다.
-     피클(에이전트)이 같은 파일을 읽고 고칠 수 있도록 사람이 읽기 쉬운 형태입니다.
+  function newId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    } catch (e) {}
+    return "i-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
 
-     { "updatedAt": "2026-12-04T03:00:00.000Z",
-       "todos": [
-         { "id": "t-lx9f2a", "date": "2026-12-04", "text": "우유 사기",
-           "done": false, "createdAt": "2026-12-04T02:00:00.000Z",
-           "updatedAt": "2026-12-04T02:00:00.000Z" }
-       ],
-       "tombstones": { "t-lx9f2a": "2026-12-04T03:05:00.000Z" },
-       "calDone": { "2026-12-04": { "<calendarEventId>": true } } }
+  /* ============================================================
+     state — Drive 파일(today-board-state.json)과 같은 모양
+     ------------------------------------------------------------------
+     { "updatedAt": "ISO",
+       "inbox": [ { "id": "uuid", "text": "...", "createdAt": "ISO", "processedAt": null } ],
+       "done":  [ { "id": "...", "text": "...", "createdAt": "ISO", "processedAt": "ISO" } ],
+       "calDone": { "YYYY-MM-DD": { "<eventId>": { "done": true, "updatedAt": "ISO" } } } }
+
+     · 앱은 inbox 에 담고, 지우면 inbox 에서 뺍니다.
+     · processedAt 이 찬 항목(피클이 처리한 것)은 화면에서 숨기고, 저장할 때 되살리지 않습니다.
      ============================================================ */
 
-  var db = { updatedAt: 0, todos: [], tombstones: {}, calDone: {} };
+  var db = { updatedAt: 0, inbox: [], done: [], calDone: {} };
   var today = kstToday();
 
-  /* ISO 문자열·밀리초·초 어느 쪽이 와도 밀리초로 맞춥니다 */
-  function toMs(v) {
-    if (v == null) return 0;
-    if (typeof v === "number") return v > 1e11 ? Math.round(v) : Math.round(v * 1000);
-    var s = String(v).trim();
-    if (!s) return 0;
-    if (/^\d+$/.test(s)) { var n = +s; return n > 1e11 ? n : n * 1000; }
-    var t = Date.parse(s);
-    return isNaN(t) ? 0 : t;
-  }
-
-  function iso(ms) {
-    var t = +ms || 0;
-    if (!t) return "";
-    try { return new Date(t).toISOString(); } catch (e) { return ""; }
-  }
-
-  function normTodo(raw) {
+  function normItem(raw) {
     if (!raw || typeof raw !== "object") return null;
     var text = String(raw.text == null ? "" : raw.text).trim();
     if (!text) return null;
-    var date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || "")) ? String(raw.date) : kstToday();
     var created = toMs(raw.createdAt) || toMs(raw.updatedAt) || 0;
-    var updated = toMs(raw.updatedAt) || created;
-    var id = String(raw.id || "").trim() || ("t-" + created.toString(36) + Math.random().toString(36).slice(2, 5));
-    var done = raw.done === true || raw.done === 1 || raw.done === "true" || raw.done === "1";
-    return { id: id, date: date, text: text, done: done ? 1 : 0, createdAt: created, updatedAt: updated };
+    return {
+      id: String(raw.id || "").trim() || newId(),
+      text: text,
+      createdAt: created,
+      processedAt: toMs(raw.processedAt) || 0
+    };
   }
 
-  /* 예전(앱 전용 폴더 시절) 형식 {v, updatedAt:<ms>, days:{...}} → 지금 형식 */
+  /* 예전 형식(할 일 목록: days{...} 또는 todos[]) → 수집함으로 옮겨 담기 */
   function fromLegacy(raw) {
-    var out = { updatedAt: raw.updatedAt || 0, todos: [], tombstones: {}, calDone: {} };
+    var out = { updatedAt: raw.updatedAt || 0, inbox: [], done: [], calDone: {} };
+
+    if (Array.isArray(raw.todos)) {
+      raw.todos.forEach(function (t) {
+        if (!t || !t.text) return;
+        var created = toMs(t.createdAt) || toMs(t.updatedAt) || 0;
+        if (t.done) {
+          out.done.push({ id: String(t.id || newId()), text: String(t.text), createdAt: created, processedAt: toMs(t.updatedAt) || created });
+        } else {
+          out.inbox.push({ id: String(t.id || newId()), text: String(t.text), createdAt: created, processedAt: 0 });
+        }
+      });
+    }
+
     var days = (raw.days && typeof raw.days === "object") ? raw.days : {};
     Object.keys(days).forEach(function (date) {
       var d = days[date] || {};
       var own = (d.own && typeof d.own === "object") ? d.own : {};
       Object.keys(own).forEach(function (id) {
         var it = own[id] || {};
-        if (it.del) { out.tombstones[id] = toMs(it.u) || toMs(it.o); return; }
-        if (!it.t) return;
-        out.todos.push({
-          id: id, date: date, text: String(it.t), done: it.d ? 1 : 0,
-          createdAt: toMs(it.o), updatedAt: toMs(it.u) || toMs(it.o)
-        });
+        if (it.del || !it.t) return;                     /* 예전에 지운 것 */
+        out.inbox.push({ id: id, text: String(it.t), createdAt: toMs(it.o) || toMs(it.u), processedAt: 0 });
       });
       var sc = (d.cal && typeof d.cal === "object") ? d.cal : {};
       Object.keys(sc).forEach(function (id) {
@@ -171,31 +183,36 @@
         var on = it === 1 || (it && typeof it === "object" && (it.d === 1 || it.d === true));
         if (!on) return;
         out.calDone[date] = out.calDone[date] || {};
-        out.calDone[date][id] = true;
+        out.calDone[date][id] = { done: 1, updatedAt: toMs(it && it.u) };
       });
     });
+
     return out;
   }
 
   function normalizeDb(raw) {
-    var out = { updatedAt: 0, todos: [], tombstones: {}, calDone: {} };
+    var out = { updatedAt: 0, inbox: [], done: [], calDone: {} };
     if (!raw || typeof raw !== "object") return out;
-    if (!Array.isArray(raw.todos) && raw.days && typeof raw.days === "object") raw = fromLegacy(raw);
+
+    if (!Array.isArray(raw.inbox) && (Array.isArray(raw.todos) || (raw.days && typeof raw.days === "object"))) {
+      raw = fromLegacy(raw);
+    }
 
     out.updatedAt = toMs(raw.updatedAt);
 
     var seen = {};
-    (Array.isArray(raw.todos) ? raw.todos : []).forEach(function (it) {
-      var t = normTodo(it);
+    (Array.isArray(raw.inbox) ? raw.inbox : []).forEach(function (it) {
+      var t = normItem(it);
       if (!t || seen[t.id]) return;
       seen[t.id] = 1;
-      out.todos.push(t);
+      out.inbox.push(t);
     });
-
-    var tombs = (raw.tombstones && typeof raw.tombstones === "object") ? raw.tombstones : {};
-    Object.keys(tombs).forEach(function (id) {
-      var ms = toMs(tombs[id]);
-      if (ms) out.tombstones[id] = ms;
+    (Array.isArray(raw.done) ? raw.done : []).forEach(function (it) {
+      var t = normItem(it);
+      if (!t || seen[t.id]) return;
+      seen[t.id] = 1;
+      if (!t.processedAt) t.processedAt = t.createdAt;
+      out.done.push(t);
     });
 
     var cd = (raw.calDone && typeof raw.calDone === "object") ? raw.calDone : {};
@@ -205,10 +222,13 @@
       if (!src || typeof src !== "object") return;
       Object.keys(src).forEach(function (id) {
         var v = src[id];
-        if (v === true || v === 1 || (v && typeof v === "object" && (v.done === true || v.done === 1))) m[id] = true;
+        if (v === true || v === 1) { m[id] = { done: 1, updatedAt: 0 }; return; }
+        if (v === false || v === 0 || !v || typeof v !== "object") return;
+        m[id] = { done: (v.done === true || v.done === 1) ? 1 : 0, updatedAt: toMs(v.updatedAt) };
       });
       if (Object.keys(m).length) out.calDone[d] = m;
     });
+
     return out;
   }
 
@@ -223,128 +243,155 @@
     try { localStorage.setItem(LS_STATE, JSON.stringify(db)); } catch (e) {}
   }
 
-  /* 파일에 쓰는 모양 — 사람도 읽고 고칠 수 있게 시각은 ISO 문자열로 */
+  /* 파일에 쓰는 모양 */
   function serializeDb() {
-    var tombs = {};
-    Object.keys(db.tombstones).forEach(function (id) { tombs[id] = iso(db.tombstones[id]); });
-    var todos = db.todos.slice().sort(function (a, b) {
-      return (a.createdAt - b.createdAt) || a.id.localeCompare(b.id);
-    }).map(function (t) {
+    function item(t) {
       return {
-        id: t.id, date: t.date, text: t.text, done: !!t.done,
-        createdAt: iso(t.createdAt), updatedAt: iso(t.updatedAt)
+        id: t.id,
+        text: t.text,
+        createdAt: iso(t.createdAt) || iso(Date.now()),
+        processedAt: t.processedAt ? iso(t.processedAt) : null
       };
+    }
+    var calDone = {};
+    Object.keys(db.calDone).forEach(function (d) {
+      var src = db.calDone[d], m = {};
+      Object.keys(src).forEach(function (id) {
+        m[id] = { done: !!src[id].done, updatedAt: iso(src[id].updatedAt) };
+      });
+      if (Object.keys(m).length) calDone[d] = m;
     });
     return {
       updatedAt: iso(db.updatedAt || Date.now()),
-      todos: todos,
-      tombstones: tombs,
-      calDone: db.calDone
+      inbox: db.inbox.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(item),
+      done: db.done.slice().sort(function (a, b) { return (b.processedAt || 0) - (a.processedAt || 0); }).map(item),
+      calDone: calDone
     };
   }
 
-  /* 두 상태를 항목(할 일·일정 체크)마다 갱신 시각이 최신인 쪽으로 합칩니다.
-     피클이 파일에 적어 둔 할 일도 여기서 그대로 살아남습니다. */
-  function mergeDb(a, b) {
-    a = normalizeDb(a); b = normalizeDb(b);
+  /* ============================================================
+     merge — 마지막으로 본 원격(base)과 이 기기, 원격을 3방향으로 합칩니다.
+     한쪽에서 지운 항목이 다른 쪽에서 되살아나지 않게 하기 위해서입니다.
+     ============================================================ */
 
-    var map = {}, order = [];
-    a.todos.forEach(function (t) { if (!map[t.id]) order.push(t.id); map[t.id] = t; });
-    b.todos.forEach(function (t) {
-      var cur = map[t.id];
-      if (!cur) { order.push(t.id); map[t.id] = t; return; }
-      if (t.updatedAt > cur.updatedAt) map[t.id] = t;
+  var baseIds = { inbox: {}, done: {} };
+
+  function loadBase() {
+    var b = null;
+    try { b = JSON.parse(lsGet(LS_BASE) || "null"); } catch (e) { b = null; }
+    if (b && typeof b === "object" && b.inbox && b.done) {
+      baseIds = { inbox: b.inbox, done: b.done };
+    }
+  }
+
+  function saveBase(state) {
+    var inbox = {}, done = {};
+    state.inbox.forEach(function (it) { inbox[it.id] = 1; });
+    state.done.forEach(function (it) { done[it.id] = 1; });
+    baseIds = { inbox: inbox, done: done };
+    try { lsSet(LS_BASE, JSON.stringify(baseIds)); } catch (e) {}
+  }
+
+  function byId(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function mergeItem(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    var pa = a.processedAt || 0, pb = b.processedAt || 0;
+    var processed = pa && pb ? Math.min(pa, pb) : (pa || pb);
+    return {
+      id: a.id,
+      text: a.text || b.text,
+      createdAt: a.createdAt || b.createdAt,
+      processedAt: processed || 0
+    };
+  }
+
+  function mergeDb(local, remote) {
+    var L = normalizeDb(local), R = normalizeDb(remote);
+    var out = { updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0), inbox: [], done: [], calDone: {} };
+    var seen = {};
+
+    R.inbox.forEach(function (it) {
+      seen[it.id] = 1;
+      var mine = byId(L.inbox, it.id);
+      if (!mine && baseIds.inbox[it.id]) return;          /* 이 기기에서 지운 항목 */
+      out.inbox.push(mergeItem(it, mine));
+    });
+    L.inbox.forEach(function (it) {
+      if (seen[it.id]) return;
+      if (!byId(R.inbox, it.id) && baseIds.inbox[it.id]) return;   /* 다른 기기·피클이 옮긴 항목 */
+      out.inbox.push(it);
     });
 
-    var tombs = {};
-    [a.tombstones, b.tombstones].forEach(function (src) {
-      Object.keys(src).forEach(function (id) { tombs[id] = Math.max(tombs[id] || 0, src[id]); });
+    R.done.forEach(function (it) {
+      seen[it.id] = 1;
+      out.done.push(mergeItem(it, byId(L.done, it.id)));
+    });
+    L.done.forEach(function (it) {
+      if (seen[it.id]) return;
+      out.done.push(it);
     });
 
-    var out = { updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0), todos: [], tombstones: {}, calDone: {} };
-    var cutoff = shiftDate(kstToday(), -180);
-    var tombKeep = stamp() - 45 * 86400000;
-
-    order.forEach(function (id) {
-      var t = map[id];
-      if (!t) return;
-      if (tombs[id] && tombs[id] >= t.updatedAt) return;   /* 지운 항목 */
-      if (t.date && t.date < cutoff) return;               /* 오래된 날짜는 파일에서 뺌 */
-      out.todos.push(t);
+    var cutoff = shiftDate(kstToday(), -120);
+    var keepFrom = shiftDate(kstToday(), -30);
+    out.inbox = out.inbox.filter(function (it) {
+      if (!it.processedAt) return true;                    /* 아직 안 처리한 건 계속 보관 */
+      return (iso(it.processedAt) || "") >= cutoff + "T00:00:00.000Z";
+    });
+    out.done = out.done.filter(function (it) {
+      return (iso(it.processedAt || it.createdAt) || "") >= keepFrom + "T00:00:00.000Z";
     });
 
-    var alive = {};
-    out.todos.forEach(function (t) { alive[t.id] = 1; });
-    Object.keys(tombs).forEach(function (id) {
-      if (tombs[id] > tombKeep && !alive[id]) out.tombstones[id] = tombs[id];
-    });
-
-    [a.calDone, b.calDone].forEach(function (src) {
+    [L.calDone, R.calDone].forEach(function (src) {
       Object.keys(src).forEach(function (d) {
         if (d < cutoff) return;
-        out.calDone[d] = out.calDone[d] || {};
-        Object.keys(src[d]).forEach(function (id) { if (src[d][id]) out.calDone[d][id] = true; });
+        var tgt = out.calDone[d] || (out.calDone[d] = {});
+        Object.keys(src[d]).forEach(function (id) {
+          var inc = src[d][id], cur = tgt[id];
+          if (!cur || (inc.updatedAt || 0) > (cur.updatedAt || 0)) tgt[id] = inc;
+        });
       });
     });
 
     return out;
   }
 
-  /* ---- own todos ---- */
+  /* ---- inbox ---- */
 
-  function ownItems(date) {
-    var out = [];
-    db.todos.forEach(function (t) {
-      if (t.date === date) out.push({ id: t.id, t: t.text, d: t.done, o: t.createdAt });
-    });
-    out.sort(function (a, b) { return (a.o - b.o) || a.id.localeCompare(b.id); });
+  function inboxItems() {
+    var out = db.inbox.filter(function (it) { return !it.processedAt; });
+    out.sort(function (a, b) { return (b.createdAt - a.createdAt) || b.id.localeCompare(a.id); });
     return out;
   }
 
-  function findTodo(id) {
-    for (var i = 0; i < db.todos.length; i++) if (db.todos[i].id === id) return db.todos[i];
-    return null;
-  }
-
-  function addOwn(text) {
+  function addItem(text) {
     var s = stamp();
-    var id = "t-" + s.toString(36) + Math.random().toString(36).slice(2, 5);
-    db.todos.push({ id: id, date: today, text: text, done: 0, createdAt: s, updatedAt: s });
+    var it = { id: newId(), text: text, createdAt: s, processedAt: 0 };
+    db.inbox.unshift(it);
     saveDb();
-    return id;
+    return it;
   }
 
-  function toggleOwn(id, on) {
-    var it = findTodo(id);
-    if (!it) return;
-    it.done = on ? 1 : 0;
-    it.updatedAt = stamp();
-    saveDb();
+  function removeItem(id) {
+    var before = db.inbox.length;
+    db.inbox = db.inbox.filter(function (x) { return x.id !== id; });
+    if (db.inbox.length !== before) saveDb();
   }
 
-  function delOwn(id) {
-    var it = findTodo(id);
-    if (!it) return;
-    db.todos = db.todos.filter(function (x) { return x.id !== id; });
-    db.tombstones[id] = stamp();
-    saveDb();
-  }
-
-  /* ---- calendar done ticks ---- */
+  /* ---- calendar ticks ---- */
 
   function calDone(id) {
-    return !!(db.calDone[today] && db.calDone[today][id]);
+    var d = db.calDone[today];
+    return !!(d && d[id] && d[id].done);
   }
 
   function setCalDone(id, on) {
-    var m = db.calDone[today];
-    if (on) {
-      if (!m) m = db.calDone[today] = {};
-      m[id] = true;
-    } else if (m) {
-      delete m[id];
-      if (!Object.keys(m).length) delete db.calDone[today];
-    }
+    if (!db.calDone[today]) db.calDone[today] = {};
+    db.calDone[today][id] = { done: on ? 1 : 0, updatedAt: stamp() };
     saveDb();
   }
 
@@ -521,7 +568,7 @@
       cal.fetchedAt = Date.now();
       cal.date = date;
       renderEvents();
-      renderProgress();
+      renderHeader();
     }).catch(function (err) {
       cal.loading = false;
       cal.loaded = true;
@@ -532,10 +579,6 @@
 
   /* ============================================================
      Google Drive (TodayBoard/today-board-state.json)
-     ------------------------------------------------------------------
-     앱 전용 숨김 폴더(appDataFolder)가 아니라 동현 님 드라이브의 일반 폴더
-     TodayBoard 에 저장합니다. 그래야 피클(에이전트)이 gog drive 로 같은
-     파일을 읽고, 말로 시킨 할 일을 대신 적을 수 있습니다.
      ============================================================ */
 
   var driveFileId = null;
@@ -650,7 +693,6 @@
     if (!err) return "error";
     if (err.message === "no_client_id" || err.message === "script_load_failed") return "noauth";
     if (err.status === 403 || err.status === 401) return "noauth";
-    if (err.status === 404) return "error";
     return "error";
   }
 
@@ -659,17 +701,16 @@
     if (pullPromise) return pullPromise;
     setSync("syncing");
     pullPromise = driveRead().then(function (remote) {
-      if (remote) {
-        db = mergeDb(db, remote);
-      }
+      db = remote ? mergeDb(db, remote) : normalizeDb(db);
       saveDb();
       return driveWrite();
     }).then(function () {
+      saveBase(db);
       sync.lastAt = Date.now();
       setSync("idle");
       renderAll();
     }).catch(function (err) {
-      console.warn("[today-board] sync failed", err);
+      console.warn("[inbox] sync failed", err);
       setSync(syncFailureState(err), err && err.body);
     }).then(function () {
       pullPromise = null;
@@ -681,7 +722,7 @@
     if (mode !== "google" || !token) return;
     clearTimeout(pushTimer);
     /* 올리기 전에 원격을 먼저 합쳐, 다른 기기·피클이 적은 내용을 덮어쓰지 않게 합니다 */
-    pushTimer = setTimeout(function () { fullSync(); }, 1200);
+    pushTimer = setTimeout(function () { fullSync(); }, 1000);
   }
 
   /* ============================================================
@@ -689,22 +730,18 @@
      ============================================================ */
 
   function renderAll() {
-    $("dateLabel").textContent = dateLabel(today);
+    renderHeader();
+    renderInbox();
     renderEvents();
-    renderOwn();
-    renderProgress();
     renderChrome();
   }
 
-  function renderProgress() {
-    var own = ownItems(today);
-    var total = cal.events.length + own.length, done = 0, i;
-    for (i = 0; i < cal.events.length; i++) if (calDone(cal.events[i].id)) done++;
-    for (i = 0; i < own.length; i++) if (own[i].d) done++;
-    $("progBar").style.width = (total ? Math.round(done / total * 100) : 0) + "%";
-    $("progText").textContent = total
-      ? "완료 " + done + " / 전체 " + total
-      : "아직 등록된 항목이 없어요";
+  function renderHeader() {
+    $("dateLabel").textContent = dateLabel(today);
+    var n = inboxItems().length;
+    $("subLabel").textContent = n
+      ? "아직 정리 안 된 " + n + "건 · 밤 11시에 피클이 노션으로 옮겨요"
+      : "떠오르는 대로 적어 두면 피클이 밤에 정리해요";
   }
 
   function renderChrome() {
@@ -718,19 +755,32 @@
       txt.textContent = mode === "local" ? "이 기기에 저장 · 구글 연결" : "설정 필요";
       return;
     }
-    if (sync.state === "syncing") {
-      pill.classList.add("busy"); txt.textContent = "동기화 중…"; return;
-    }
-    if (sync.state === "idle") {
-      pill.classList.add("on"); txt.textContent = "동기화됨 · " + ago(sync.lastAt); return;
-    }
-    if (sync.state === "noauth") {
-      pill.classList.add("warn"); txt.textContent = "다시 연결이 필요해요"; return;
-    }
-    if (sync.state === "error") {
-      pill.classList.add("warn"); txt.textContent = "동기화 오류 · 다시 시도"; return;
-    }
+    if (sync.state === "syncing") { pill.classList.add("busy"); txt.textContent = "동기화 중…"; return; }
+    if (sync.state === "idle") { pill.classList.add("on"); txt.textContent = "동기화됨 · " + ago(sync.lastAt); return; }
+    if (sync.state === "noauth") { pill.classList.add("warn"); txt.textContent = "다시 연결이 필요해요"; return; }
+    if (sync.state === "error") { pill.classList.add("warn"); txt.textContent = "동기화 오류 · 다시 시도"; return; }
     txt.textContent = "동기화 준비";
+  }
+
+  function renderInbox() {
+    var box = $("inboxList");
+    var items = inboxItems();
+    $("inboxCount").textContent = items.length;
+
+    if (!items.length) {
+      box.innerHTML = '<p class="empty">아직 담긴 게 없어요.<br>위 칸에 떠오른 것을 그냥 적어 두세요.</p>';
+      return;
+    }
+    var html = "";
+    items.forEach(function (it) {
+      var t = hm(iso(it.createdAt));
+      html += '<div class="row">'
+        + '<div class="body"><div class="title">' + esc(it.text) + '</div>'
+        + '<div class="meta"><span class="t">' + esc(t || "") + '</span></div></div>'
+        + '<button class="del" type="button" data-del="' + esc(it.id) + '" aria-label="삭제">×</button>'
+        + '</div>';
+    });
+    box.innerHTML = html;
   }
 
   function renderEvents() {
@@ -786,26 +836,6 @@
     box.innerHTML = html;
   }
 
-  function renderOwn() {
-    var box = $("ownList");
-    var items = ownItems(today);
-    $("ownCount").textContent = items.length;
-    if (!items.length) {
-      box.innerHTML = '<p class="empty">오늘 할 일을 적어 넣으면 여기에 쌓여요</p>';
-      return;
-    }
-    var html = "";
-    items.forEach(function (it) {
-      html += '<div class="row' + (it.d ? " done" : "") + '">'
-        + '<input class="chk" type="checkbox" data-own="' + esc(it.id) + '"'
-        + (it.d ? " checked" : "") + ' aria-label="' + esc(it.t) + '">'
-        + '<div class="body"><div class="title">' + esc(it.t) + '</div></div>'
-        + '<button class="del" type="button" data-del="' + esc(it.id) + '" aria-label="삭제">×</button>'
-        + '</div>';
-    });
-    box.innerHTML = html;
-  }
-
   function fade(el) {
     if (!el) return;
     el.classList.remove("fade");
@@ -814,7 +844,33 @@
   }
 
   /* ============================================================
-     gate (setup / sign-in)
+     capture box
+     ============================================================ */
+
+  function autosize() {
+    var el = $("captureInput");
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(180, Math.max(28, el.scrollHeight)) + "px";
+  }
+
+  function submitCapture() {
+    var el = $("captureInput");
+    if (!el) return;
+    var v = String(el.value || "").trim();
+    if (!v) { try { el.focus(); } catch (e) {} return; }
+    addItem(v.replace(/[ \t]*\n[ \t]*/g, " "));
+    el.value = "";
+    autosize();
+    renderInbox();
+    renderHeader();
+    fade($("inboxList"));
+    schedulePush();
+    try { el.focus(); } catch (e) {}
+  }
+
+  /* ============================================================
+     gate (sign-in)
      ============================================================ */
 
   function gateMessage() {
@@ -825,8 +881,8 @@
       $("localBtn").textContent = "구글 연결 없이 로컬로 먼저 쓰기";
       return;
     }
-    $("gateMsg").innerHTML = "Google 계정으로 로그인하면 <b>오늘 캘린더 일정</b>을 불러오고, "
-      + "할 일과 체크 상태를 드라이브의 <b>TodayBoard 폴더</b>에 저장해 아이폰과 맥북에서 같은 목록을 봅니다.";
+    $("gateMsg").innerHTML = "Google 계정으로 로그인하면 수집한 내용이 드라이브의 "
+      + "<b>TodayBoard 파일</b>에 저장돼, 밤에 피클이 읽어 정리하고 <b>아이폰·맥북에서 같은 수집함</b>을 봅니다.";
     $("gateFine").textContent = "요청 권한은 캘린더 읽기와 드라이브 파일 접근 두 가지입니다. 처음 로그인할 때 Google이 「확인되지 않은 앱」 경고를 한 번 보여 줄 수 있어요.";
     $("signInBtn").hidden = false;
     $("signInBtn").textContent = (mode === "google" && token) ? "Google 계정 다시 연결" : "Google로 로그인";
@@ -849,7 +905,6 @@
     el.classList.add("show");
   }
 
-  /* after a successful connect */
   function onConnected(allScopes) {
     mode = "google";
     lsSet(LS_MODE, "google");
@@ -857,9 +912,7 @@
     closeGate();
     renderChrome();
     resetCal();
-    if (!allScopes) {
-      toast("권한 일부가 허용되지 않았어요. 다시 연결해 주세요.");
-    }
+    if (!allScopes) toast("권한 일부가 허용되지 않았어요. 다시 연결해 주세요.");
     refreshAll(true);
   }
 
@@ -881,6 +934,32 @@
      wiring
      ============================================================ */
 
+  $("captureForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    submitCapture();
+  });
+
+  $("captureInput").addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    if (e.isComposing || e.keyCode === 229) return;   /* 한글 조합 중 Enter는 무시 */
+    e.preventDefault();
+    submitCapture();
+  });
+
+  $("captureInput").addEventListener("input", autosize);
+
+  $("inboxList").addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("button[data-del]") : null;
+    if (!b) return;
+    var id = b.getAttribute("data-del");
+    if (!id) return;
+    removeItem(id);
+    renderInbox();
+    renderHeader();
+    schedulePush();
+    toast("지웠어요");
+  });
+
   $("eventList").addEventListener("change", function (e) {
     var t = e.target;
     if (!t || !t.getAttribute) return;
@@ -889,7 +968,6 @@
     setCalDone(id, !!t.checked);
     var row = t.parentNode;
     if (row && row.classList) row.classList.toggle("done", !!t.checked);
-    renderProgress();
     schedulePush();
   });
 
@@ -903,44 +981,6 @@
       requestToken().then(function (r) { onConnected(r.allScopes); })
         .catch(function () { openGate(); });
     }
-  });
-
-  $("ownList").addEventListener("change", function (e) {
-    var t = e.target;
-    if (!t || !t.getAttribute) return;
-    var id = t.getAttribute("data-own");
-    if (!id) return;
-    toggleOwn(id, !!t.checked);
-    var row = t.parentNode;
-    if (row && row.classList) row.classList.toggle("done", !!t.checked);
-    renderProgress();
-    schedulePush();
-  });
-
-  $("ownList").addEventListener("click", function (e) {
-    var b = e.target.closest ? e.target.closest("button[data-del]") : null;
-    if (!b) return;
-    var id = b.getAttribute("data-del");
-    if (!id) return;
-    delOwn(id);
-    renderOwn();
-    renderProgress();
-    fade($("ownList"));
-    schedulePush();
-  });
-
-  $("addForm").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var input = $("addInput");
-    var v = (input.value || "").trim();
-    if (!v) return;
-    addOwn(v);
-    input.value = "";
-    renderOwn();
-    renderProgress();
-    fade($("ownList"));
-    schedulePush();
-    try { input.focus(); } catch (err) {}
   });
 
   $("refreshBtn").addEventListener("click", function () {
@@ -986,7 +1026,8 @@
     lsSet(LS_MODE, "local");
     closeGate();
     renderAll();
-    if (!ownItems(today).length) toast("내 할 일은 이 기기에 저장돼요");
+    if (!inboxItems().length) toast("수집한 내용은 이 기기에 저장돼요");
+    try { $("captureInput").focus(); } catch (e) {}
   });
 
   function tokenErrorText(err) {
@@ -1027,7 +1068,9 @@
      ============================================================ */
 
   loadDb();
+  loadBase();
   renderAll();
+  autosize();
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
@@ -1055,5 +1098,7 @@
     openGate();
   } else if (mode === "google" && !clientId) {
     openGate();
+  } else {
+    try { $("captureInput").focus(); } catch (e) {}
   }
 })();
