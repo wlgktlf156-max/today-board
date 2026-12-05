@@ -1811,6 +1811,18 @@
   loadBase();
   if (!calm.month) calm.month = currentMonth();
   loadMonthCache();
+  /* 달이 바뀌었으면 늘 오늘 기준 달로 열립니다(기본 선택: 오늘). */
+  if (calm.month !== currentMonth()) {
+    calm.month = currentMonth();
+    calm.events = [];
+    calm.byDate = {};
+    calm.loaded = false;
+    calm.error = null;
+    calm.fetchedAt = 0;
+    calm.from = "";
+    calm.to = "";
+  }
+  calm.selected = kstToday();
   renderAll();
   autosize();
   initPager();
