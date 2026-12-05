@@ -575,6 +575,82 @@
 
   /* ---- 확인 필요(questions) ---- */
 
+  /* "날짜 정해서…" / "날짜 선택…" 선택지는 바로 제출하지 않고 날짜·시간 선택기를 펼칩니다 */
+  var DATE_OPT_RE = /(날짜\s*정해서|날짜\s*선택)/;
+
+  function isDateOption(text) {
+    return DATE_OPT_RE.test(String(text == null ? "" : text));
+  }
+
+  /* 날짜 선택기 상태 — 한 번에 하나만 열립니다 */
+  var askPicker = null;   /* { qid, opt, date: "YYYY-MM-DD", time: "HH:MM"|"" } */
+
+  function defaultPickDate() { return kstToday(); }
+
+  function validYmd(s) {
+    s = String(s == null ? "" : s).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var p = s.split("-"), y = +p[0], m = +p[1], d = +p[2];
+    var t = new Date(Date.UTC(y, m - 1, d));
+    return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+  }
+
+  function validHm(s) {
+    s = String(s == null ? "" : s).trim();
+    if (!s) return true;                       /* 시간은 선택 */
+    if (!/^\d{2}:\d{2}$/.test(s)) return false;
+    var p = s.split(":"), h = +p[0], mi = +p[1];
+    return h >= 0 && h < 24 && mi >= 0 && mi < 60;
+  }
+
+  /* 선택지 원문 + 날짜(+시간) → 답변 문구 "<선택지> · YYYY-MM-DD[ HH:MM]" */
+  function datedAnswer(opt, date, time) {
+    var o = String(opt == null ? "" : opt).trim();
+    var d = String(date == null ? "" : date).trim();
+    var t = String(time == null ? "" : time).trim();
+    if (!o || !validYmd(d) || !validHm(t)) return "";
+    return o + " · " + d + (t ? " " + t : "");
+  }
+
+  function openDatePicker(qid, opt) {
+    opt = String(opt == null ? "" : opt);
+    if (!qid || !isDateOption(opt)) return;
+    if (askPicker && askPicker.qid === qid) {
+      askPicker.opt = opt;                     /* 다른 날짜 선택지로 바꿔도 고른 날짜·시간은 유지 */
+      renderQuestions();
+      return;
+    }
+    askPicker = { qid: qid, opt: opt, date: defaultPickDate(), time: "" };
+    renderQuestions();
+  }
+
+  function cancelDatePicker(qid) {
+    if (!askPicker) return;
+    if (qid && askPicker.qid !== qid) return;
+    askPicker = null;
+    renderQuestions();
+  }
+
+  function submitDatedAnswer(qid, date, time) {
+    var opt = (askPicker && askPicker.qid === qid) ? askPicker.opt : "";
+    if (!opt) return;
+    var d = String(date == null ? "" : date).trim();
+    var t = String(time == null ? "" : time).trim();
+    if (!validYmd(d)) { toast("날짜를 골라 주세요"); focusDateField(); return; }
+    if (!validHm(t)) { toast("시간을 다시 골라 주세요"); return; }
+    var text = datedAnswer(opt, d, t);
+    if (!text) { toast("날짜를 골라 주세요"); return; }
+    askPicker = null;
+    submitAnswer(qid, text);
+  }
+
+  function focusDateField() {
+    var box = $("askList");
+    if (!box || !box.querySelector) return;
+    var el = box.querySelector('input[data-dfield="date"]');
+    if (el && el.focus) el.focus();
+  }
+
   function openQuestions() {
     return db.questions.filter(function (q) { return !q.answer; })
       .sort(function (a, b) { return (a.createdAt || 0) - (b.createdAt || 0); });
@@ -597,6 +673,7 @@
   function submitAnswer(qid, text) {
     var q = answerQuestion(qid, text);
     if (!q) { toast("답을 적어 주세요"); return; }
+    if (askPicker && askPicker.qid === qid) askPicker = null;
     renderQuestions();
     renderHeader();
     schedulePush();
@@ -607,21 +684,43 @@
     var card = $("askCard"), box = $("askList");
     if (!card || !box) return;
     var list = openQuestions();
+    /* 답이 이미 끝났거나 원격에서 사라진 질문의 선택기는 접습니다 */
+    if (askPicker && !list.some(function (q) { return q.id === askPicker.qid; })) askPicker = null;
     $("askCount").textContent = list.length;
     card.hidden = !list.length;
     if (!list.length) { box.innerHTML = ""; return; }
 
     var html = "";
     list.forEach(function (q) {
+      var picker = (askPicker && askPicker.qid === q.id) ? askPicker : null;
       html += '<div class="ask-item" data-qid="' + esc(q.id) + '">';
       if (q.text) html += '<div class="ask-title">' + esc(q.text) + '</div>';
       if (q.prompt) html += '<div class="ask-prompt">' + esc(q.prompt) + '</div>';
       if (q.options && q.options.length) {
         html += '<div class="ask-opts">';
         q.options.forEach(function (o) {
-          html += '<button class="opt" type="button" data-opt="' + esc(o) + '">' + esc(o) + '</button>';
+          var dateOpt = isDateOption(o);
+          html += '<button class="opt' + (dateOpt && picker ? " on" : "") + '" type="button" data-opt="' + esc(o) + '"'
+            + (dateOpt ? ' data-dateopt="1" aria-expanded="' + (picker ? "true" : "false") + '"' : "")
+            + '>' + esc(o) + '</button>';
         });
         html += '</div>';
+      }
+      if (picker) {
+        html += '<form class="ask-date" data-dform="' + esc(q.id) + '" autocomplete="off">'
+          + '<div class="ask-date-row">'
+          + '<label class="ask-date-field"><span>날짜</span>'
+          + '<input type="date" data-dfield="date" value="' + esc(picker.date) + '" required aria-label="날짜">'
+          + '</label>'
+          + '<label class="ask-date-field"><span>시간 <em>선택</em></span>'
+          + '<input type="time" data-dfield="time" value="' + esc(picker.time) + '" aria-label="시간(선택)">'
+          + '</label>'
+          + '</div>'
+          + '<div class="ask-date-acts">'
+          + '<button type="submit" class="ok">확인</button>'
+          + '<button type="button" class="cancel" data-dcancel="' + esc(q.id) + '">취소</button>'
+          + '</div>'
+          + '</form>';
       }
       html += '<form class="ask-form" data-qform="' + esc(q.id) + '" autocomplete="off">'
         + '<input type="text" maxlength="200" enterkeyhint="done" placeholder="직접 입력" aria-label="답변 직접 입력">'
@@ -1094,15 +1193,47 @@
   var askBox = $("askList");
   if (askBox) {
     askBox.addEventListener("click", function (e) {
+      /* 날짜 선택기 취소 */
+      var cancel = e.target.closest ? e.target.closest("button[data-dcancel]") : null;
+      if (cancel) {
+        cancelDatePicker(cancel.getAttribute("data-dcancel"));
+        return;
+      }
       var b = e.target.closest ? e.target.closest("button[data-opt]") : null;
       if (!b) return;
       var card = b.closest(".ask-item");
       var qid = card && card.getAttribute("data-qid");
       if (!qid) return;
-      submitAnswer(qid, b.getAttribute("data-opt"));
+      var opt = b.getAttribute("data-opt") || "";
+      /* "날짜 정해서…"는 바로 제출하지 않고 날짜·시간 선택기를 펼칩니다 */
+      if (isDateOption(opt)) { openDatePicker(qid, opt); return; }
+      submitAnswer(qid, opt);
     });
 
+    /* 선택기를 다시 그려도 고른 날짜·시간을 잃지 않게 상태에 적어 둡니다
+       (iOS 사파리는 날짜·시간 입력에서 change 만 보내는 경우가 있습니다) */
+    function rememberPick(e) {
+      var t = e.target;
+      if (!t || !t.getAttribute || !askPicker) return;
+      var f = t.closest ? t.closest("form[data-dform]") : null;
+      if (!f || f.getAttribute("data-dform") !== askPicker.qid) return;
+      var field = t.getAttribute("data-dfield");
+      if (field === "date") askPicker.date = t.value;
+      else if (field === "time") askPicker.time = t.value;
+    }
+    askBox.addEventListener("input", rememberPick);
+    askBox.addEventListener("change", rememberPick);
+
     askBox.addEventListener("submit", function (e) {
+      var df = e.target.closest ? e.target.closest("form[data-dform]") : null;
+      if (df) {
+        e.preventDefault();
+        var dq = df.getAttribute("data-dform");
+        var di = df.querySelector('input[data-dfield="date"]');
+        var ti = df.querySelector('input[data-dfield="time"]');
+        submitDatedAnswer(dq, di ? di.value : "", ti ? ti.value : "");
+        return;
+      }
       var f = e.target.closest ? e.target.closest("form[data-qform]") : null;
       if (!f) return;
       e.preventDefault();
