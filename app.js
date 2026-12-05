@@ -298,13 +298,19 @@
     db = normalizeDb(raw);
   }
 
-  function saveDb() {
-    db.updatedAt = stamp();
+  /* updatedAt 은 그대로 두고 현재 상태만 저장 */
+  function persistDb() {
     try { localStorage.setItem(LS_STATE, JSON.stringify(db)); } catch (e) {}
   }
 
-  /* 파일에 쓰는 모양 */
-  function serializeDb() {
+  function saveDb() {
+    db.updatedAt = stamp();
+    persistDb();
+  }
+
+  /* 파일에 쓰는 모양 (from 을 주면 그 상태 기준) */
+  function serializeDb(from) {
+    var src = from || db;
     function item(t) {
       return {
         id: t.id,
@@ -314,7 +320,7 @@
       };
     }
     var cut30 = shiftDate(kstToday(), -30);
-    var deletedIds = (db.deletedIds || []).filter(function (t) {
+    var deletedIds = (src.deletedIds || []).filter(function (t) {
       if (!t || !t.id) return false;
       if (!t.deletedAt) return true;                       /* 시각을 모르는 딱지는 보존 */
       return (iso(t.deletedAt) || "") >= cut30 + "T00:00:00.000Z";
@@ -322,10 +328,10 @@
       return { id: t.id, deletedAt: iso(t.deletedAt) };
     });
     var calDone = {};
-    Object.keys(db.calDone).forEach(function (d) {
-      var src = db.calDone[d], m = {};
-      Object.keys(src).forEach(function (id) {
-        m[id] = { done: !!src[id].done, updatedAt: iso(src[id].updatedAt) };
+    Object.keys(src.calDone).forEach(function (d) {
+      var day = src.calDone[d], m = {};
+      Object.keys(day).forEach(function (id) {
+        m[id] = { done: !!day[id].done, updatedAt: iso(day[id].updatedAt) };
       });
       if (Object.keys(m).length) calDone[d] = m;
     });
@@ -342,13 +348,48 @@
       };
     }
     return {
-      updatedAt: iso(db.updatedAt || Date.now()),
-      inbox: db.inbox.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(item),
-      done: db.done.slice().sort(function (a, b) { return (b.processedAt || 0) - (a.processedAt || 0); }).map(item),
+      updatedAt: iso(src.updatedAt || Date.now()),
+      inbox: src.inbox.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(item),
+      done: src.done.slice().sort(function (a, b) { return (b.processedAt || 0) - (a.processedAt || 0); }).map(item),
       calDone: calDone,
-      questions: db.questions.map(question),
+      questions: src.questions.map(question),
       deletedIds: deletedIds
     };
+  }
+
+  /* 내용 비교용 지문 — 파일 전체 시각(updatedAt)은 빼고, 키·배열 순서 차이는 무시합니다. */
+  function canonical(v) {
+    if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+    if (v && typeof v === "object") {
+      return "{" + Object.keys(v).sort().map(function (k) {
+        return JSON.stringify(k) + ":" + canonical(v[k]);
+      }).join(",") + "}";
+    }
+    if (v === undefined) return "null";
+    return JSON.stringify(v);
+  }
+
+  function byIdOrder(a, b) {
+    return String(a && a.id).localeCompare(String(b && b.id));
+  }
+
+  function contentSignature(payload) {
+    payload = payload || {};
+    return canonical({
+      inbox: (payload.inbox || []).slice().sort(byIdOrder),
+      done: (payload.done || []).slice().sort(byIdOrder),
+      calDone: payload.calDone || {},
+      questions: (payload.questions || []).slice().sort(byIdOrder),
+      deletedIds: (payload.deletedIds || []).slice().sort(byIdOrder)
+    });
+  }
+
+  /* 원격이 {} 이거나 데이터 키가 하나도 없는 빈 객체면 "원격 없음"으로 봅니다.
+     (파일이 비거나 잘린 경우 이 기기의 수집함을 지우지 않기 위한 방어) */
+  function isEmptyRemote(remote) {
+    if (!remote || typeof remote !== "object") return true;
+    return !("inbox" in remote) && !("done" in remote) && !("questions" in remote)
+      && !("calDone" in remote) && !("deletedIds" in remote);
   }
 
   /* ============================================================
@@ -711,10 +752,10 @@
     });
   }
 
-  function driveWrite() {
+  function driveWrite(body) {
     return api("/api/state", {
       method: "PUT",
-      body: JSON.stringify(serializeDb())
+      body: body
     }).then(function () { return true; });
   }
 
@@ -744,11 +785,32 @@
     if (pullPromise) return pullPromise;
     setSync("syncing");
     pullPromise = driveRead().then(function (remote) {
+      /* 빈 응답({} 또는 데이터 키가 없는 객체)은 원격 파일이 없는 것으로 보고,
+         로컬 수집함을 지우지 않습니다. */
+      if (remote && isEmptyRemote(remote)) remote = null;
+
+      var remotePayload = remote ? serializeDb(normalizeDb(remote)) : null;
       db = remote ? mergeDb(db, remote) : normalizeDb(db);
-      saveDb();
-      return driveWrite();
+
+      /* 올릴 내용이 원격에 이미 있는 그대로면 PUT 을 건너뜁니다. */
+      var changed = !remotePayload ||
+        contentSignature(serializeDb(db)) !== contentSignature(remotePayload);
+
+      if (!changed) {
+        db.updatedAt = toMs(remotePayload.updatedAt) || db.updatedAt;
+        persistDb();
+        saveBase(remotePayload);              /* 실제로 받은 원격 내용을 base 로 */
+        return false;
+      }
+
+      db.updatedAt = stamp();
+      var body = JSON.stringify(serializeDb(db));
+      persistDb();
+      return driveWrite(body).then(function () {
+        saveBase(JSON.parse(body));           /* 실제로 올린 본문을 base 로 */
+        return true;
+      });
     }).then(function () {
-      saveBase(db);
       sync.lastAt = Date.now();
       setSync("idle");
       renderAll();

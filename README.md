@@ -40,13 +40,16 @@
 | `app.js` | 상태 저장(localStorage), 워커 API 호출(일정·드라이브 동기화), 병합, PIN 게이트 |
 | `config.js` | 공개 설정 — `workerUrl` (서버 주소, 비밀 아님) |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
-| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v7` (API 응답은 캐시하지 않음) |
+| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v8` (API 응답은 캐시하지 않음) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 서버 API (Worker `today-board-auth`)
 
 모든 `/api/*` 요청은 `X-App-Pin` 헤더가 필요합니다(불일치·누락 → 401).
-CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Headers: Content-Type, X-App-Pin`).
+CORS는 `https://wlgktlf156-max.github.io` 만 허용하고
+`Access-Control-Allow-Headers: Content-Type, X-App-Pin`, `Access-Control-Expose-Headers: X-State-Empty` 를 보냅니다.
+`X-State-Empty: 1` 은 상태 파일이 아직 없을 때(`{}` 본문)이며, 브라우저가 이 헤더를 읽어
+"원격 없음"으로 구분할 수 있습니다.
 
 | 경로 | 하는 일 |
 | --- | --- |
@@ -105,9 +108,19 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Head
   무관하게 동작하므로, 다른 기기가 늦게 올린 항목도 지운 채로 남습니다. 딱지는 30일 뒤 정리됩니다.
 - `questions`: 원격이 기준. `answeredAt`이 더 늦은 쪽이 이깁니다.
 - 예전 형식(`todos[]` 또는 `days{...}`) 데이터는 읽을 때 `inbox`로 옮깁니다.
+- **빈 원격 방어**: 원격 응답이 `{}` 이거나 `inbox`·`done`·`questions`·`calDone`·`deletedIds` 가
+  모두 없는 객체면 "원격 파일 없음"으로 보고, 이 기기의 수집함을 지우지 않습니다.
+  (파일이 비거나 잘린 경우의 보호. `inbox: []` 처럼 키가 있는 빈 상태는 정상 상태로 존중합니다.)
+- **변경 없으면 업로드 생략**: 병합 결과가 원격 내용과 같으면 `PUT` 을 하지 않습니다.
+  `updatedAt` 은 비교에서 빼고, 키·배열 순서 차이도 무시합니다.
+- **base 정합성**: `base` 는 `PUT` 한 본문(또는 그대로 받은 원격 본문)에서 다시 읽어 기록하므로,
+  base 에만 있고 원격에는 없는 유령 항목이 생기지 않습니다.
 
 ## 동작 메모
 
-- 입력 즉시 `localStorage` → 1초 뒤 원격 병합 후 업로드(`PUT /api/state`).
+- 입력 즉시 `localStorage` → 1초 뒤 원격 병합 후, **바뀐 게 있을 때만** 업로드(`PUT /api/state`).
+- `tb.py` 는 실행마다 `tempfile.mkdtemp()` 임시 폴더를 써서 동시 실행이 서로의 파일을 덮지 않습니다.
+  쓰기 직전에 원격 `updatedAt`·Drive `modifiedTime` 을 다시 확인하고, 그사이 바뀌었으면
+  3방향 병합(내 변경 + 그사이 원격 변경) 후 올립니다.
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js`·`app.js` 수정은 최대 10분 뒤 반영될 수 있습니다.
-  `sw.js` 캐시는 `today-board-v7` 로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
+  `sw.js` 캐시는 `today-board-v8` 로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
