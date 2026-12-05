@@ -15,6 +15,7 @@
   var LS_MODE = "today-board-mode";
   var LS_BASE = "today-board-sync-base";
   var LS_PIN = "today-board-pin";
+  var LS_CAL_CACHE = "today-board-cal-cache";
   var LS_LEGACY_SESSION = "today-board-session";
   var LS_LEGACY_TOKEN = "today-board-token";
   var LS_LEGACY_TOKEN_EXP = "today-board-token-exp";
@@ -57,6 +58,45 @@
     var y = +p[0], m = +p[1], d = +p[2];
     var wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
     return m + "월 " + d + "일 " + WEEK[wd] + "요일";
+  }
+
+  /* ---- month helpers (월간 달력) ---- */
+
+  function currentMonth() { return kstToday().slice(0, 7); }
+
+  function weekdayOf(iso) {
+    var p = String(iso).split("-");
+    if (p.length !== 3) return 0;
+    return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay();
+  }
+
+  /* "2026-12" 의 마지막 날 */
+  function monthLast(ym) {
+    var p = String(ym).split("-"), y = +p[0], m = +p[1];
+    return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  }
+
+  function addMonths(ym, n) {
+    var p = String(ym).split("-"), y = +p[0], m = +p[1] - 1 + n;
+    y += Math.floor(m / 12);
+    m = ((m % 12) + 12) % 12;
+    return y + "-" + (m + 1 < 10 ? "0" : "") + (m + 1);
+  }
+
+  /* 달력에 그릴 범위 — 앞뒤 달 날짜까지 포함한 일요일~토요일 6주 이하 */
+  function monthGrid(ym) {
+    var m = String(ym || currentMonth());
+    if (!/^\d{4}-\d{2}$/.test(m)) m = currentMonth();
+    var first = m + "-01";
+    var last = monthLast(m);
+    var from = shiftDate(first, -weekdayOf(first));
+    var to = shiftDate(last, 6 - weekdayOf(last));
+    return { month: m, from: from, to: to, first: first, last: last };
+  }
+
+  function monthTitle(ym) {
+    var p = String(ym).split("-");
+    return +p[0] + "년 " + +p[1] + "월";
   }
 
   /* ISO·밀리초·초 어느 쪽이 와도 밀리초로 */
@@ -750,6 +790,12 @@
 
   var cal = { events: [], loaded: false, loading: false, error: null, fetchedAt: 0, date: "" };
 
+  /* 월간 캘린더 상태 — 마지막으로 불러온 달을 localStorage 에 캐시합니다 */
+  var calm = {
+    month: "", events: [], byDate: {}, loaded: false, loading: false,
+    error: null, fetchedAt: 0, from: "", to: "", selected: ""
+  };
+
   /* ============================================================
      worker API — PIN 하나로 캘린더·드라이브에 접근 (구글 로그인 없음)
      ============================================================ */
@@ -835,6 +881,142 @@
       renderEvents();
       if (err && err.status === 401) handleUnauthorized();
     });
+  }
+
+  /* ============================================================
+     월간 캘린더 (worker /api/cal?from=&to=)
+     ============================================================ */
+
+  function normEvent(e) {
+    if (!e || typeof e !== "object") return null;
+    return {
+      id: String(e.id || ""),
+      summary: String(e.summary || "").trim() || "(제목 없음)",
+      location: String(e.location || ""),
+      description: String(e.description || ""),
+      all_day: !!e.all_day,
+      start: String(e.start || ""),
+      end: String(e.end || "")
+    };
+  }
+
+  /* 일정이 차지하는 날짜들.
+     · 종일: start.date ~ (end.date - 1일). end.date 는 배타적 종료일이라 하루 뺍니다.
+       end 가 없거나 start 와 같거나 그보다 이르면(하루짜리로 저장된 경우) 그날 하루만.
+     · 시간 일정: 시작하는 날(KST) 하루. */
+  function eventDates(ev) {
+    if (!ev) return [];
+    var s = String(ev.start || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return [];
+    if (!ev.all_day) return [s];
+
+    var e = String(ev.end || "").slice(0, 10);
+    var last = s;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(e)) {
+      var before = shiftDate(e, -1);
+      if (before > s) last = before;
+    }
+    var out = [], d = s, guard = 0;
+    while (d <= last && guard < 400) { out.push(d); d = shiftDate(d, 1); guard += 1; }
+    return out;
+  }
+
+  /* 날짜별 일정 맵 — 하루 목록은 종일 먼저, 그 다음 시작 시각 순 */
+  function mapEventsByDate(events) {
+    var map = {};
+    (events || []).forEach(function (ev) {
+      eventDates(ev).forEach(function (d) {
+        (map[d] || (map[d] = [])).push(ev);
+      });
+    });
+    Object.keys(map).forEach(function (d) { map[d] = sortDayEvents(map[d]); });
+    return map;
+  }
+
+  function sortDayEvents(list) {
+    return (list || []).slice().sort(function (a, b) {
+      var x = a.all_day ? 0 : 1, y = b.all_day ? 0 : 1;
+      if (x !== y) return x - y;
+      var s1 = String(a.start || ""), s2 = String(b.start || "");
+      if (s1 !== s2) return s1 < s2 ? -1 : 1;
+      return String(a.summary || "").localeCompare(String(b.summary || ""));
+    });
+  }
+
+  function saveMonthCache() {
+    try {
+      localStorage.setItem(LS_CAL_CACHE, JSON.stringify({
+        month: calm.month, from: calm.from, to: calm.to,
+        fetchedAt: calm.fetchedAt, events: calm.events
+      }));
+    } catch (e) {}
+  }
+
+  function loadMonthCache() {
+    var c = null;
+    try { c = JSON.parse(lsGet(LS_CAL_CACHE) || "null"); } catch (e) { c = null; }
+    if (!c || typeof c !== "object" || !/^\d{4}-\d{2}$/.test(String(c.month || ""))) return false;
+    var evs = [];
+    (Array.isArray(c.events) ? c.events : []).forEach(function (e) {
+      var n = normEvent(e);
+      if (n && n.id) evs.push(n);
+    });
+    calm.month = String(c.month);
+    calm.events = evs;
+    calm.byDate = mapEventsByDate(evs);
+    calm.from = String(c.from || "");
+    calm.to = String(c.to || "");
+    calm.fetchedAt = toMs(c.fetchedAt) || 0;
+    calm.loaded = true;
+    calm.error = null;
+    return true;
+  }
+
+  function fetchMonth(force) {
+    if (mode !== "cloud") return Promise.resolve();
+    var ym = calm.month || currentMonth();
+    if (!force && calm.loading) return Promise.resolve();
+    var grid = monthGrid(ym);
+    calm.month = ym;
+    calm.loading = true;
+    calm.error = null;
+    renderCalendar();
+    return api("/api/cal?from=" + encodeURIComponent(grid.from) + "&to=" + encodeURIComponent(grid.to))
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var evs = [];
+        ((j && j.events) || []).forEach(function (e) {
+          var n = normEvent(e);
+          if (n && n.id) evs.push(n);
+        });
+        if (calm.month !== ym) { calm.loading = false; return; }
+        calm.events = evs;
+        calm.byDate = mapEventsByDate(evs);
+        calm.loaded = true;
+        calm.loading = false;
+        calm.error = null;
+        calm.fetchedAt = Date.now();
+        calm.from = grid.from;
+        calm.to = grid.to;
+        saveMonthCache();
+        renderCalendar();
+        syncPagerHeight();
+      })
+      .catch(function (err) {
+        if (calm.month !== ym) { calm.loading = false; return; }
+        calm.loading = false;
+        calm.loaded = true;
+        calm.error = err;
+        renderCalendar();
+        if (err && err.status === 401) handleUnauthorized();
+      });
+  }
+
+  function ensureMonth(force) {
+    if (mode !== "cloud") return;
+    if (force || !calm.loaded || calm.month !== currentMonth() || Date.now() - calm.fetchedAt > 60000) {
+      fetchMonth(!!force);
+    }
   }
 
   /* ============================================================
@@ -939,13 +1121,19 @@
     renderQuestions();
     renderInbox();
     renderEvents();
+    renderCalendar();
     renderChrome();
+    syncPagerHeight();
   }
 
   function renderHeader() {
-    $("dateLabel").textContent = dateLabel(today);
+    var dl = $("dateLabel");
+    if (dl) dl.textContent = dateLabel(today);
+    var cl = $("calDateLabel");
+    if (cl) cl.textContent = dateLabel(today);
     var n = inboxItems().length;
-    $("subLabel").textContent = n
+    var sl = $("subLabel");
+    if (sl) sl.textContent = n
       ? "아직 정리 안 된 " + n + "건 · 밤 11시에 피클이 노션으로 옮겨요"
       : "떠오르는 대로 적어 두면 피클이 밤에 정리해요";
   }
@@ -988,6 +1176,93 @@
         + '</div>';
     });
     box.innerHTML = html;
+  }
+
+  /* ---- 월간 달력 렌더 ---- */
+
+  function renderCalendar() {
+    var ym = calm.month || currentMonth();
+    calm.month = ym;
+    if (!calm.selected || calm.selected.slice(0, 7) !== ym) {
+      calm.selected = (ym === currentMonth()) ? kstToday() : ym + "-01";
+    }
+
+    var title = $("calMonth");
+    if (title) title.textContent = monthTitle(ym);
+
+    var grid = monthGrid(ym);
+    var gridEl = $("calGrid");
+    if (gridEl) {
+      var html = "", d = grid.from, guard = 0;
+      while (d <= grid.to && guard < 42) {
+        var n = (calm.byDate[d] || []).length;
+        var cls = "cal-cell";
+        if (d.slice(0, 7) !== ym) cls += " out";
+        if (d === today) cls += " today";
+        if (d === calm.selected) cls += " sel";
+        var dots = "";
+        if (n) {
+          var k = Math.min(3, n);
+          dots = '<span class="cal-dots">';
+          for (var i = 0; i < k; i++) dots += "<i></i>";
+          dots += "</span>";
+        }
+        html += '<button class="' + cls + '" type="button" data-date="' + d + '"'
+          + ' aria-label="' + esc(dateLabel(d)) + (n ? " · 일정 " + n + "개" : "") + '"'
+          + (d === calm.selected ? ' aria-pressed="true"' : '') + '>'
+          + '<span class="cal-num">' + (+d.slice(8, 10)) + '</span>' + dots + '</button>';
+        d = shiftDate(d, 1);
+        guard += 1;
+      }
+      gridEl.innerHTML = html;
+    }
+
+    var status = "";
+    if (mode !== "cloud") status = "PIN을 넣으면 달력이 채워져요";
+    else if (calm.loading && !calm.events.length) status = "일정을 불러오는 중…";
+    else if (calm.error) status = (calm.error.status === 401) ? "PIN 확인이 필요해요" : "일정을 불러오지 못했어요 · 저장된 내용을 보여 드려요";
+    else if (calm.loaded && !calm.events.length) status = "이 달에는 등록된 일정이 없어요";
+    var statusEl = $("calStatus");
+    if (statusEl) statusEl.textContent = status;
+
+    var sel = calm.selected;
+    var lbl = $("calSelLabel");
+    if (lbl) lbl.textContent = sel ? dateLabel(sel) : "날짜";
+
+    var list = calm.byDate[sel] || [];
+    var cnt = $("calSelCount");
+    if (cnt) cnt.textContent = list.length;
+
+    var box = $("calDayList");
+    if (!box) return;
+    if (mode === "cloud" && !calm.loaded) {
+      box.innerHTML = '<p class="empty">불러오는 중…</p>';
+      return;
+    }
+    if (calm.loading && !calm.events.length) {
+      box.innerHTML = '<p class="empty">불러오는 중…</p>';
+      return;
+    }
+    if (!list.length) {
+      box.innerHTML = '<p class="empty">이 날은 일정이 없어요</p>';
+      return;
+    }
+    var rows = "";
+    list.forEach(function (ev) {
+      var t = "";
+      if (ev.all_day) {
+        t = '<b>종일</b>';
+      } else {
+        var a = hm(ev.start), b = hm(ev.end);
+        t = "<b>" + esc(a || "") + "</b>" + (b && b !== a ? "<i>–" + esc(b) + "</i>" : "");
+      }
+      rows += '<div class="ev' + (ev.all_day ? " allday" : "") + '">'
+        + '<span class="ev-t">' + t + '</span>'
+        + '<div class="ev-body"><div class="ev-title">' + esc(ev.summary) + '</div>'
+        + (ev.location ? '<div class="ev-meta">' + esc(ev.location) + '</div>' : "")
+        + '</div></div>';
+    });
+    box.innerHTML = rows;
   }
 
   function renderEvents() {
@@ -1107,6 +1382,10 @@
     cal.loaded = false;
     cal.error = null;
     cal.events = [];
+    calm.loaded = false;
+    calm.error = null;
+    calm.events = [];
+    calm.byDate = {};
   }
 
   function refreshAll(force) {
@@ -1114,7 +1393,11 @@
     if (force) { cal.loaded = false; cal.error = null; }
     var p = fetchCalendar();
     var q = fullSync();
-    return Promise.all([p, q]);
+    var jobs = [p, q];
+    if (force || pager.index === 1 || !calm.loaded || Date.now() - calm.fetchedAt > 300000) {
+      jobs.push(fetchMonth(!!force));
+    }
+    return Promise.all(jobs);
   }
 
   /* PIN이 저장돼 있는데 서버가 401을 주면: 저장된 PIN을 비우고 게이트를 띄웁니다 */
@@ -1159,6 +1442,129 @@
       else gateError("확인하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.");
     });
   }
+
+  /* ============================================================
+     swipe pager — 수집함(왼쪽) ⇄ 달력(오른쪽)
+     ============================================================ */
+
+  var pager = { index: 0 };
+  var swipe = { on: false, axis: "", x0: 0, y0: 0, dx: 0, t0: 0 };
+
+  function paneEl(i) { return i === 1 ? $("paneCal") : $("paneHome"); }
+
+  /* 지금 보이는 페이지만큼만 높이를 잡아, 짧은 쪽에서 빈 공간이 남지 않게 */
+  function syncPagerHeight() {
+    var box = $("pager");
+    if (!box || !box.style) return;
+    var active = paneEl(pager.index);
+    if (!active || !active.offsetHeight) return;
+    box.style.height = active.offsetHeight + "px";
+  }
+
+  function applyDrag(dx) {
+    var track = $("pagerTrack");
+    if (!track) return;
+    var w = ($("pager") && $("pager").clientWidth) || 0;
+    track.style.transition = "none";
+    track.style.transform = "translate3d(" + Math.round(-pager.index * w + dx) + "px,0,0)";
+  }
+
+  function setPage(i, animate) {
+    var n = i === 1 ? 1 : 0;
+    var changed = n !== pager.index;
+    pager.index = n;
+
+    var track = $("pagerTrack");
+    if (track) {
+      if (animate === false) track.style.transition = "none";
+      track.style.transform = "translate3d(-" + (n * 100) + "%,0,0)";
+      if (animate === false) {
+        void track.offsetWidth;
+        track.style.transition = "";
+      }
+    }
+    var box = $("pager");
+    if (box && box.classList) box.classList.remove("drag");
+
+    var tabs = [$("tabHome"), $("tabCal")];
+    for (var k = 0; k < tabs.length; k++) {
+      var t = tabs[k];
+      if (!t) continue;
+      if (t.classList) t.classList.toggle("on", k === n);
+      if (t.setAttribute) t.setAttribute("aria-selected", k === n ? "true" : "false");
+    }
+
+    syncPagerHeight();
+    if (n === 1) ensureMonth(false);
+    if (changed) {
+      try { if (window.scrollY > 0) window.scrollTo(0, 0); } catch (e) {}
+    }
+  }
+
+  function endSwipe() {
+    if (!swipe.on) return;
+    var wasX = swipe.axis === "x";
+    var dx = swipe.dx || 0;
+    var dt = Math.max(1, Date.now() - swipe.t0);
+    var v = dx / dt;
+    var w = ($("pager") && $("pager").clientWidth) || 1;
+    swipe.on = false;
+    swipe.axis = "";
+    swipe.dx = 0;
+    var track = $("pagerTrack");
+    if (track) track.style.transition = "";
+    if (!wasX) return;
+    var target = pager.index;
+    if (dx < 0 && (-dx > w * 0.2 || v < -0.3)) target = pager.index + 1;
+    else if (dx > 0 && (dx > w * 0.2 || v > 0.3)) target = pager.index - 1;
+    setPage(target, true);
+  }
+
+  function initPager() {
+    var box = $("pager");
+    if (box) {
+      box.addEventListener("touchstart", function (e) {
+        if (!e.touches || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        swipe.on = true;
+        swipe.axis = "";
+        swipe.dx = 0;
+        swipe.x0 = t.clientX;
+        swipe.y0 = t.clientY;
+        swipe.t0 = Date.now();
+      }, { passive: true });
+
+      box.addEventListener("touchmove", function (e) {
+        if (!swipe.on || !e.touches || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        var dx = t.clientX - swipe.x0;
+        var dy = t.clientY - swipe.y0;
+        if (!swipe.axis) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          swipe.axis = (Math.abs(dx) > Math.abs(dy) * 1.15) ? "x" : "y";
+          if (swipe.axis !== "x") { swipe.on = false; return; }
+          if (box.classList) box.classList.add("drag");
+        }
+        if (swipe.axis !== "x") return;
+        if (e.cancelable) e.preventDefault();
+        var w = box.clientWidth || 1;
+        var d = dx;
+        if ((pager.index === 0 && d > 0) || (pager.index === 1 && d < 0)) d *= 0.34;
+        swipe.dx = d;
+        applyDrag(d);
+      }, { passive: false });
+
+      box.addEventListener("touchend", endSwipe);
+      box.addEventListener("touchcancel", endSwipe);
+    }
+
+    var tHome = $("tabHome"), tCal = $("tabCal");
+    if (tHome) tHome.addEventListener("click", function () { setPage(0, true); });
+    if (tCal) tCal.addEventListener("click", function () { setPage(1, true); });
+  }
+
+  window.addEventListener("resize", function () { syncPagerHeight(); });
+  window.addEventListener("orientationchange", function () { setTimeout(syncPagerHeight, 250); });
 
   /* ============================================================
      wiring
@@ -1293,6 +1699,71 @@
     submitPin();
   });
 
+  /* ---- 월간 달력 조작 ---- */
+
+  function selectDate(d) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d || ""))) return;
+    var ym = d.slice(0, 7);
+    if (ym !== calm.month) {
+      calm.month = ym;
+      calm.selected = d;
+      calm.events = [];
+      calm.byDate = {};
+      calm.loaded = false;
+      calm.error = null;
+      renderCalendar();
+      syncPagerHeight();
+      fetchMonth(false);
+      return;
+    }
+    calm.selected = d;
+    renderCalendar();
+    syncPagerHeight();
+  }
+
+  function goMonth(n) {
+    calm.month = addMonths(calm.month || currentMonth(), n);
+    calm.selected = (calm.month === currentMonth()) ? kstToday() : calm.month + "-01";
+    calm.events = [];
+    calm.byDate = {};
+    calm.loaded = false;
+    calm.error = null;
+    renderCalendar();
+    syncPagerHeight();
+    fetchMonth(true);
+  }
+
+  function goToday() {
+    var ym = currentMonth();
+    var g = monthGrid(ym);
+    calm.month = ym;
+    calm.selected = kstToday();
+    if (calm.loaded && calm.from === g.from && calm.to === g.to) {
+      renderCalendar();
+      syncPagerHeight();
+      return;
+    }
+    calm.events = [];
+    calm.byDate = {};
+    calm.loaded = false;
+    calm.error = null;
+    renderCalendar();
+    syncPagerHeight();
+    fetchMonth(true);
+  }
+
+  var calGridEl = $("calGrid");
+  if (calGridEl) {
+    calGridEl.addEventListener("click", function (e) {
+      var b = e.target.closest ? e.target.closest("button[data-date]") : null;
+      if (!b) return;
+      selectDate(b.getAttribute("data-date"));
+    });
+  }
+  if ($("calPrev")) $("calPrev").addEventListener("click", function () { goMonth(-1); });
+  if ($("calNext")) $("calNext").addEventListener("click", function () { goMonth(1); });
+  if ($("calToday")) $("calToday").addEventListener("click", goToday);
+
   /* date rollover + refresh on return */
 
   setInterval(function () {
@@ -1309,6 +1780,7 @@
     if (document.visibilityState !== "visible") return;
     if (mode !== "cloud") return;
     if (Date.now() - cal.fetchedAt > 60000) refreshAll(false);
+    else if (pager.index === 1) ensureMonth(false);
   });
 
   window.addEventListener("online", function () {
@@ -1321,8 +1793,15 @@
 
   loadDb();
   loadBase();
+  if (!calm.month) calm.month = currentMonth();
+  loadMonthCache();
   renderAll();
   autosize();
+  initPager();
+  setPage(0, false);
+  if (document.fonts && document.fonts.addEventListener) {
+    document.fonts.addEventListener("loadingdone", function () { syncPagerHeight(); });
+  }
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
@@ -1346,4 +1825,8 @@
   } else {
     openGate();
   }
+
+  /* 마지막으로 본 달을 다시 그리기만 해도 달력은 보입니다(오프라인 포함) */
+  renderCalendar();
+  syncPagerHeight();
 })();

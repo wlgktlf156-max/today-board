@@ -66,7 +66,17 @@ const HOOK = `
     datedAnswer: datedAnswer,
     validYmd: validYmd,
     validHm: validHm,
-    kstToday: kstToday
+    kstToday: kstToday,
+    /* 월간 달력 */
+    monthGrid: monthGrid, monthLast: monthLast, addMonths: addMonths, monthTitle: monthTitle,
+    eventDates: eventDates, mapEventsByDate: mapEventsByDate, sortDayEvents: sortDayEvents,
+    normEvent: normEvent, renderCalendar: renderCalendar,
+    saveMonthCache: saveMonthCache, loadMonthCache: loadMonthCache,
+    getCalm: function () { return calm; },
+    setCalm: function (x) { calm = x; },
+    selectDate: selectDate,
+    goMonth: goMonth, goToday: goToday,
+    setPage: setPage, getPager: function () { return pager; }
   };
 })();`;
 
@@ -437,6 +447,113 @@ function withQuestion() {
     await tb.fullSync();
     check("정상 빈 배열: 삭제 존중(수집함 비움)", tb.getDb().inbox.length === 0, textsOf(tb.getDb().inbox));
     check("정상 빈 배열: PUT 생략", state.puts.length === 0, state.puts.length);
+  }
+
+  /* ============================================================
+     3) 월간 달력 — 범위·날짜 매핑·렌더·캐시
+     ============================================================ */
+
+  {
+    const app = createApp();
+    const tb = app.tb;
+
+    /* --- 달력 그리드 범위: 앞뒤 달 날짜 포함, 일~토 --- */
+    const g1 = tb.monthGrid("2026-12");
+    check("M1 2026-12 범위 = 11-29(일) ~ 2027-01-02(토)",
+      g1.from === "2026-11-29" && g1.to === "2027-01-02" && g1.first === "2026-12-01" && g1.last === "2026-12-31", g1);
+    const g2 = tb.monthGrid("2026-02");
+    check("M2 2026-02 범위 = 02-01 ~ 02-28 (28일, 4주)",
+      g2.from === "2026-02-01" && g2.to === "2026-02-28", g2);
+    const g3 = tb.monthGrid("2026-08");
+    check("M3 2026-08 범위가 6주(42일)를 넘지 않음",
+      Math.round((Date.parse(g3.to + "T00:00:00Z") - Date.parse(g3.from + "T00:00:00Z")) / 86400000) + 1 <= 42, g3);
+    check("M4 달 이동: 12월 다음 = 2027-01, 1월 이전 = 2025-12",
+      tb.addMonths("2026-12", 1) === "2027-01" && tb.addMonths("2026-01", -1) === "2025-12");
+    check("M5 월 마지막 날(윤년 포함)", tb.monthLast("2026-02") === "2026-02-28" && tb.monthLast("2024-02") === "2024-02-29");
+    check("M6 제목 형식 '2026년 12월'", tb.monthTitle("2026-12") === "2026년 12월", tb.monthTitle("2026-12"));
+
+    /* --- 종일 일정: end.date 는 배타적 → 하루 빼기 --- */
+    check("M7 종일 12-07~12-09(end 배타적) → 07·08 이틀",
+      JSON.stringify(tb.eventDates({ all_day: true, start: "2026-12-07", end: "2026-12-09" })) === JSON.stringify(["2026-12-07", "2026-12-08"]),
+      tb.eventDates({ all_day: true, start: "2026-12-07", end: "2026-12-09" }));
+    check("M8 종일 end.date 가 start 와 같으면(하루짜리 저장) 그날 하루",
+      JSON.stringify(tb.eventDates({ all_day: true, start: "2026-12-07", end: "2026-12-07" })) === JSON.stringify(["2026-12-07"]),
+      tb.eventDates({ all_day: true, start: "2026-12-07", end: "2026-12-07" }));
+    check("M9 종일 end 가 없으면 시작일 하루",
+      JSON.stringify(tb.eventDates({ all_day: true, start: "2026-12-07" })) === JSON.stringify(["2026-12-07"]));
+    check("M10 달을 넘는 종일 일정(12-30~01-02 end 배타적) → 30·31·01-01",
+      JSON.stringify(tb.eventDates({ all_day: true, start: "2026-12-30", end: "2027-01-02" })) === JSON.stringify(["2026-12-30", "2026-12-31", "2027-01-01"]),
+      tb.eventDates({ all_day: true, start: "2026-12-30", end: "2027-01-02" }));
+    check("M11 시간 일정은 시작일 하루(KST)",
+      JSON.stringify(tb.eventDates({ all_day: false, start: "2026-12-07T13:00:00+09:00", end: "2026-12-07T17:00:00+09:00" })) === JSON.stringify(["2026-12-07"]));
+    check("M12 시작이 없거나 이상한 일정은 날짜 없음",
+      tb.eventDates({ all_day: false, start: "" }).length === 0 && tb.eventDates({ all_day: true, start: "x" }).length === 0);
+
+    /* --- 날짜별 매핑·정렬 --- */
+    const evs = [
+      { id: "e1", summary: "오후 수업", all_day: false, start: "2026-12-07T13:00:00+09:00", end: "2026-12-07T17:00:00+09:00" },
+      { id: "e2", summary: "종일 약속", all_day: true, start: "2026-12-07", end: "2026-12-08" },
+      { id: "e3", summary: "이틀 종일", all_day: true, start: "2026-12-07", end: "2026-12-09" },
+      { id: "e4", summary: "다른 날", all_day: false, start: "2026-12-08T09:00:00+09:00", end: "2026-12-08T10:00:00+09:00" }
+    ];
+    const map = tb.mapEventsByDate(evs);
+    check("M13 12-07 매핑: 종일 먼저(이틀 종일·하루 종일), 다음 시작 시각 순",
+      (map["2026-12-07"] || []).map((e) => e.id).join(",") === "e3,e2,e1",
+      (map["2026-12-07"] || []).map((e) => e.id));
+    check("M14 12-08 매핑: 전날 시작한 이틀 종일 + 시간 일정 (하루 종일 e2 는 07 하루만)",
+      (map["2026-12-08"] || []).map((e) => e.id).sort().join(",") === "e3,e4",
+      (map["2026-12-08"] || []).map((e) => e.id));
+    check("M15 종일 end 배타적이라 12-09 에는 아무 일정 없음", !map["2026-12-09"]);
+
+    /* --- 렌더: 날짜 칸·점·선택·이번 달 아닌 날 --- */
+    tb.setCalm({ month: "2026-12", events: evs, byDate: map, loaded: true, loading: false,
+      error: null, fetchedAt: Date.now(), from: "2026-11-29", to: "2027-01-02", selected: "2026-12-07" });
+    tb.renderCalendar();
+    const grid = app.els.calGrid.innerHTML;
+    check("M16 그리드에 35칸(11-29~01-02) 렌더",
+      (grid.match(/data-date=/g) || []).length === 35, (grid.match(/data-date=/g) || []).length);
+    check("M17 앞뒤 달 날짜 포함 + out 표시",
+      grid.indexOf('data-date="2026-11-29"') !== -1 && grid.indexOf('data-date="2027-01-02"') !== -1 &&
+      /class="cal-cell out" type="button" data-date="2026-11-29"/.test(grid));
+    check("M18 일정 있는 날은 점 최대 3개",
+      /data-date="2026-12-07"[^>]*>.*?class="cal-dots">(<i><\/i>){3}</.test(grid.replace(/\n/g, "")), grid.slice(0, 200));
+    check("M19 선택한 날에 sel, 제목·목록 머리표",
+      /class="cal-cell sel" type="button" data-date="2026-12-07"/.test(grid) &&
+      app.els.calSelLabel.textContent.indexOf("12월 7일") !== -1);
+    check("M20 그날 목록: 종일/시간 + 제목",
+      app.els.calDayList.innerHTML.indexOf("종일") !== -1 &&
+      app.els.calDayList.innerHTML.indexOf("오후 수업") !== -1 &&
+      app.els.calDayList.innerHTML.indexOf("13:00") !== -1 &&
+      app.els.calDayList.innerHTML.indexOf("17:00") !== -1,
+      app.els.calDayList.innerHTML.slice(0, 300));
+    check("M21 월 제목 '2026년 12월'", app.els.calMonth.textContent === "2026년 12월", app.els.calMonth.textContent);
+
+    /* --- 일정 없는 날 --- */
+    tb.selectDate("2026-12-05");
+    check("M22 일정 없는 날은 안내 문구", app.els.calDayList.innerHTML.indexOf("일정이 없어요") !== -1 &&
+      tb.getCalm().selected === "2026-12-05");
+
+    /* --- 캐시: 마지막 달을 localStorage 에 저장/복원 --- */
+    tb.setCalm({ month: "2026-12", events: evs, byDate: map, loaded: true, loading: false,
+      error: null, fetchedAt: 1765000000000, from: "2026-11-29", to: "2027-01-02", selected: "2026-12-07" });
+    tb.saveMonthCache();
+    tb.setCalm({ month: "", events: [], byDate: {}, loaded: false, loading: false,
+      error: null, fetchedAt: 0, from: "", to: "", selected: "" });
+    const cached = tb.loadMonthCache();
+    const c2 = tb.getCalm();
+    check("M23 캐시 복원: 달·일정·날짜 맵",
+      cached === true && c2.month === "2026-12" && c2.events.length === 4 &&
+      (c2.byDate["2026-12-07"] || []).length === 3 && c2.loaded === true, c2.month);
+    tb.setCalm({ month: "", events: [], byDate: {}, loaded: false, loading: false,
+      error: null, fetchedAt: 0, from: "", to: "", selected: "" });
+    app.sandbox.localStorage.setItem("today-board-cal-cache", "broken-json");
+    check("M23b 깨진 캐시는 무시", tb.loadMonthCache() === false);
+
+    /* --- 페이저: 페이지 전환 상태 --- */
+    tb.setPage(1, false);
+    check("M24 페이지 1(달력)로 전환", tb.getPager().index === 1);
+    tb.setPage(0, false);
+    check("M25 페이지 0(수집함)으로 복귀", tb.getPager().index === 0);
   }
 
   /* ============================================================
