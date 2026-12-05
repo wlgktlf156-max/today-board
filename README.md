@@ -26,6 +26,16 @@
 
 ## 화면
 
+상단 **수집함 | 달력** 탭으로 두 페이지를 오갑니다. 좌우로 밀어도 전환됩니다(세로 스크롤은 그대로).
+왼쪽이 기본(수집함·오늘 일정), 오른쪽이 **월간 구글 캘린더**입니다.
+
+- **월간 달력**: `YYYY년 M월` + 이전/다음(`‹` `›`) + `오늘` 버튼. 앞뒤 달 날짜까지 채운
+  일요일~토요일 그리드에 일정이 있는 날은 점(`●`, 최대 3개)으로 표시합니다.
+  날짜를 누르면 달력 아래에 그날 일정(시간 또는 `종일` + 제목, 장소)이 펼쳐지고 기본 선택은 오늘입니다.
+  조회 범위는 그리드 전체(최대 42일)이고, 종일 일정은 `end.date`(배타적)에서 하루를 빼 표시하므로
+  다음 날까지 번지지 않습니다. `end.date`가 `start.date`와 같은 하루짜리 저장도 그날 하루로 처리합니다.
+- **오프라인**: 마지막으로 불러온 달의 일정을 `localStorage`(`today-board-cal-cache`)에 저장해,
+  인터넷이 없어도 그 달의 점·날짜별 목록이 보입니다.
 - **위쪽 큰 입력창**: Enter로 바로 담기(줄바꿈은 Shift+Enter), 담은 뒤 입력창은 비워지고 포커스 유지.
 - **확인 필요**: 피클이 날짜·프로젝트가 애매한 항목을 질문으로 올리면 카드로 나타납니다.
   빠른 선택 버튼 또는 직접 입력 → 답변이 드라이브 파일에 기록되고 피클이 읽어 반영합니다.
@@ -44,8 +54,8 @@
 | `app.js` | 상태 저장(localStorage), 워커 API 호출(일정·드라이브 동기화), 병합, PIN 게이트 |
 | `config.js` | 공개 설정 — `workerUrl` (서버 주소, 비밀 아님) |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
-| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v9` (API 응답은 캐시하지 않음) |
-| `tests/app.test.js` | 단위 테스트 — `node tests/app.test.js` (의존성 없음) |
+| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v10` (API 응답은 캐시하지 않음) |
+| `tests/app.test.js` | 단위 테스트 — `node tests/app.test.js` (의존성 없음, 89개 검사) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 서버 API (Worker `today-board-auth`)
@@ -60,7 +70,8 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용하고
 | --- | --- |
 | `GET /health` | 상태 확인(비밀 없음) |
 | `POST /api/verify` | PIN 확인 (200/401) |
-| `GET /api/cal?date=YYYY-MM-DD` | 그 날(KST)의 캘린더 일정 목록 |
+| `GET /api/cal?date=YYYY-MM-DD` | 그 날(KST)의 캘린더 일정 목록(예전 형식) |
+| `GET /api/cal?from=YYYY-MM-DD&to=YYYY-MM-DD` | 기간(양끝 포함, KST) 일정 — 월간 달력용. 최대 92일 |
 | `GET /api/state` | Drive 상태 파일 내용(JSON) |
 | `PUT /api/state` | Drive 상태 파일 덮어쓰기(본문 = 상태 JSON) |
 
@@ -128,4 +139,4 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용하고
   쓰기 직전에 원격 `updatedAt`·Drive `modifiedTime` 을 다시 확인하고, 그사이 바뀌었으면
   3방향 병합(내 변경 + 그사이 원격 변경) 후 올립니다.
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js`·`app.js` 수정은 최대 10분 뒤 반영될 수 있습니다.
-  `sw.js` 캐시는 `today-board-v9` 로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
+  `sw.js` 캐시는 `today-board-v10` 으로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
