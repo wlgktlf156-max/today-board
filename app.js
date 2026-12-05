@@ -1000,7 +1000,7 @@
         calm.to = grid.to;
         saveMonthCache();
         renderCalendar();
-        syncPagerHeight();
+        queueHeightSync();
       })
       .catch(function (err) {
         if (calm.month !== ym) { calm.loading = false; return; }
@@ -1123,7 +1123,7 @@
     renderEvents();
     renderCalendar();
     renderChrome();
-    syncPagerHeight();
+    queueHeightSync();
   }
 
   function renderHeader() {
@@ -1458,7 +1458,15 @@
     if (!box || !box.style) return;
     var active = paneEl(pager.index);
     if (!active || !active.offsetHeight) return;
-    box.style.height = active.offsetHeight + "px";
+    var h = active.offsetHeight + "px";
+    if (box.style.height !== h) box.style.height = h;
+  }
+
+  /* 글꼴·줄바꿈·목록 길이 때문에 높이가 늦게 바뀌는 경우까지 따라가기 */
+  function queueHeightSync() {
+    syncPagerHeight();
+    clearTimeout(queueHeightSync._t);
+    queueHeightSync._t = setTimeout(syncPagerHeight, 140);
   }
 
   function applyDrag(dx) {
@@ -1561,6 +1569,14 @@
     var tHome = $("tabHome"), tCal = $("tabCal");
     if (tHome) tHome.addEventListener("click", function () { setPage(0, true); });
     if (tCal) tCal.addEventListener("click", function () { setPage(1, true); });
+
+    /* 목록이 늘거나 줄어도 클립되지 않게 높이를 계속 맞춥니다 */
+    if (typeof ResizeObserver === "function") {
+      var ro = new ResizeObserver(function () { syncPagerHeight(); });
+      var ph = $("paneHome"), pc = $("paneCal");
+      if (ph) ro.observe(ph);
+      if (pc) ro.observe(pc);
+    }
   }
 
   window.addEventListener("resize", function () { syncPagerHeight(); });
@@ -1712,13 +1728,13 @@
       calm.loaded = false;
       calm.error = null;
       renderCalendar();
-      syncPagerHeight();
+      queueHeightSync();
       fetchMonth(false);
       return;
     }
     calm.selected = d;
     renderCalendar();
-    syncPagerHeight();
+    queueHeightSync();
   }
 
   function goMonth(n) {
@@ -1729,7 +1745,7 @@
     calm.loaded = false;
     calm.error = null;
     renderCalendar();
-    syncPagerHeight();
+    queueHeightSync();
     fetchMonth(true);
   }
 
@@ -1740,7 +1756,7 @@
     calm.selected = kstToday();
     if (calm.loaded && calm.from === g.from && calm.to === g.to) {
       renderCalendar();
-      syncPagerHeight();
+      queueHeightSync();
       return;
     }
     calm.events = [];
@@ -1748,7 +1764,7 @@
     calm.loaded = false;
     calm.error = null;
     renderCalendar();
-    syncPagerHeight();
+    queueHeightSync();
     fetchMonth(true);
   }
 
