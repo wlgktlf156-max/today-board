@@ -1220,7 +1220,11 @@
     var status = "";
     if (mode !== "cloud") status = "PIN을 넣으면 달력이 채워져요";
     else if (calm.loading && !calm.events.length) status = "일정을 불러오는 중…";
-    else if (calm.error) status = (calm.error.status === 401) ? "PIN 확인이 필요해요" : "일정을 불러오지 못했어요 · 저장된 내용을 보여 드려요";
+    else if (calm.error) {
+      if (calm.error.status === 401) status = "PIN 확인이 필요해요";
+      else if (calm.events.length) status = "일정을 불러오지 못했어요 · 저장된 내용을 보여 드려요";
+      else status = "일정을 불러오지 못했어요 · 연결되면 다시 채워요";
+    }
     else if (calm.loaded && !calm.events.length) status = "이 달에는 등록된 일정이 없어요";
     var statusEl = $("calStatus");
     if (statusEl) statusEl.textContent = status;
