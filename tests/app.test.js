@@ -812,6 +812,25 @@ function withQuestion() {
   }
 
   {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    tb.setToday("2026-12-12");
+    const f = apiFetch([
+      { match: "/api/someday/schedule", res: () => makeRes({ ok: false, error: "notion_failed",
+        partial: { notionUpdated: false, calendarEventId: "ev-only" } }, { status: 207 }) }
+    ]);
+    app.sandbox.fetch = f;
+    tb.setWeek({ items: [{ id: "sp-c", title: "캘린더만 된 항목", url: "", createdAt: "", status: "idle",
+      error: "", partial: { notionPageId: "", calendarEventId: "", notionUpdated: false }, date: "", time: "" }],
+      loaded: true, loading: false, error: null, fetchedAt: Date.now() });
+    tb.renderWeekly();
+    await tb.scheduleSomeday("sp-c", "2026-12-19", "");
+    check("W3b 캘린더만 성공하면 '노션만 다시' 안내",
+      tb.getWeek().items[0].error.indexOf("노션만 다시") !== -1, tb.getWeek().items[0].error);
+  }
+
+  {
     const store = {};
     const app1 = createApp(store);
     app1.tb.setWeek({ items: [{ id: "c1", title: "캐시 항목", url: "", createdAt: "", status: "idle", error: "",

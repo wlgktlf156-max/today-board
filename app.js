@@ -934,9 +934,13 @@
       }
       it.status = "error";
       it.partial = normPartial(j && j.partial);
-      it.error = it.partial.calendarEventId
-        ? "노션은 일정으로 바꿨는데 캘린더에 못 넣었어요. 다시 시도하면 캘린더만 다시 넣어요."
-        : "노션에 일정으로 바꾸지 못했어요. 다시 시도해 주세요.";
+      if (it.partial.notionUpdated && !it.partial.calendarEventId) {
+        it.error = "노션은 일정으로 바꿨는데 캘린더에 못 넣었어요. 다시 시도하면 캘린더만 다시 넣어요.";
+      } else if (it.partial.calendarEventId && !it.partial.notionUpdated) {
+        it.error = "캘린더에는 넣었는데 노션에 못 바꿨어요. 다시 시도하면 노션만 다시 바꿔요.";
+      } else {
+        it.error = "일정으로 바꾸지 못했어요. 다시 시도해 주세요.";
+      }
       saveWeekCache();
       renderWeekly();
       return false;

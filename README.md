@@ -62,7 +62,7 @@
 | `config.js` | 공개 설정 — `workerUrl` (서버 주소, 비밀 아님) |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
 | `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v11` (API 응답은 캐시하지 않음) |
-| `tests/app.test.js` | 단위 테스트 — `node tests/app.test.js` (의존성 없음, 132개 검사) |
+| `tests/app.test.js` | 단위 테스트 — `node tests/app.test.js` (의존성 없음, 133개 검사) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 서버 API (Worker `today-board-auth`)
