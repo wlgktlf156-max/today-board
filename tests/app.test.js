@@ -17,6 +17,7 @@ const WORKER = "https://worker.test";
 
 const IDS = ["toast", "dateLabel", "subLabel", "connectBtn", "refreshBtn", "syncPill", "syncText",
   "inboxList", "inboxCount", "calCount", "eventList", "askCard", "askList", "askCount",
+  "weekCard", "weekList", "weekCount",
   "captureForm", "captureInput", "captureBtn", "gate", "gateMsg", "gateErr", "gateFine",
   "pinInput", "pinBtn"];
 
@@ -76,12 +77,27 @@ const HOOK = `
     setCalm: function (x) { calm = x; },
     selectDate: selectDate,
     goMonth: goMonth, goToday: goToday,
-    setPage: setPage, getPager: function () { return pager; }
+    setPage: setPage, getPager: function () { return pager; },
+    /* 3버튼 즉시 분류 */
+    addPending: addPending, pendingItems: pendingItems, findPending: findPending,
+    classifyPending: classifyPending, retryPending: retryPending,
+    openPendPicker: openPendPicker, cancelPendPicker: cancelPendPicker,
+    getPendPicker: function () { return pendPicker; },
+    setPending: function (x) { pending = x; savePending(); },
+    loadPending: loadPending, submitCapture: submitCapture,
+    /* 토요일 주간 점검 */
+    renderWeekly: renderWeekly, fetchSomeday: fetchSomeday, scheduleSomeday: scheduleSomeday,
+    openWeekPicker: openWeekPicker, retrySomeday: retrySomeday,
+    getWeek: function () { return week; }, setWeek: function (x) { week = x; },
+    getWeekPicker: function () { return weekPicker; },
+    isSaturday: isSaturday, weekdayOf: weekdayOf,
+    setToday: function (t) { today = t; },
+    loadWeekCache: loadWeekCache, saveWeekCache: saveWeekCache
   };
 })();`;
 
-function createApp() {
-  const store = {};
+function createApp(storeIn) {
+  const store = storeIn || {};
   const els = {};
   const doc = {
     getElementById(id) { return els[id] || (els[id] = makeEl(id)); },
@@ -554,6 +570,258 @@ function withQuestion() {
     check("M24 페이지 1(달력)로 전환", tb.getPager().index === 1);
     tb.setPage(0, false);
     check("M25 페이지 0(수집함)으로 복귀", tb.getPager().index === 0);
+  }
+
+  /* ============================================================
+     4) 즉시 분류 3버튼 — 카드 생성·원클릭·잠금·부분 실패 재시도
+     ============================================================ */
+
+  function apiFetch(routes) {
+    const calls = [];
+    const f = (url, opts) => {
+      const u = String(url);
+      const m = (opts && opts.method) || "GET";
+      calls.push({ url: u, method: m, body: opts && opts.body });
+      for (const r of routes) {
+        if (u.indexOf(r.match) !== -1) return Promise.resolve(r.res(u, opts));
+      }
+      if (u.indexOf("/api/cal") !== -1) return Promise.resolve(makeRes({ events: [] }));
+      if (u.endsWith("/api/state")) return Promise.resolve(makeRes("{}"));
+      return Promise.resolve(makeRes({ ok: true }));
+    };
+    f.calls = calls;
+    return f;
+  }
+
+  const lastBody = (calls, match) => {
+    const hit = calls.filter((c) => c.url.indexOf(match) !== -1);
+    return hit.length ? JSON.parse(hit[hit.length - 1].body) : null;
+  };
+
+  {
+    const app = createApp();
+    const tb = app.tb;
+    tb.setToday("2026-12-06");
+    app.els.captureInput.value = "치과 예약 잡기";
+    tb.submitCapture();
+    check("P1 담으면 즉시 확인 필요 카드", tb.pendingItems().length === 1 && app.els.askCard.hidden === false,
+      { pending: tb.pendingItems(), hidden: app.els.askCard.hidden });
+    check("P1 확인 필요 개수 1", app.els.askCount.textContent === 1, app.els.askCount.textContent);
+    check("P1 카드에 3버튼", ["data-pact=\"schedule\"", "data-pact=\"someday\"", "data-pact=\"idea\""]
+      .every((s) => app.els.askList.innerHTML.indexOf(s) !== -1), app.els.askList.innerHTML.slice(0, 300));
+    check("P1 입력창은 비워짐", app.els.captureInput.value === "");
+    check("P1 수집함(inbox)에는 넣지 않음", tb.getDb().inbox.length === 0, tb.getDb().inbox);
+  }
+
+  /* --- localStorage 보관: 다시 열어도 카드가 남는다 --- */
+  {
+    const store = {};
+    const app1 = createApp(store);
+    app1.tb.addPending("오프라인에서 적은 것");
+    check("P2 localStorage 에 카드 보관", String(store["today-board-pending"] || "").indexOf("오프라인에서 적은 것") !== -1,
+      store["today-board-pending"]);
+    const app2 = createApp(store);
+    check("P2 앱을 다시 열면 카드 복원", app2.tb.pendingItems().length === 1 &&
+      app2.tb.pendingItems()[0].text === "오프라인에서 적은 것", app2.tb.pendingItems());
+    check("P2 복원된 카드도 3버튼 표시", app2.els.askList.innerHTML.indexOf("data-pact=\"someday\"") !== -1);
+  }
+
+  /* --- 잠금: 요청이 끝나기 전에 두 번 눌러도 한 번만 --- */
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    const p = tb.addPending("중복 클릭 확인");
+    let release;
+    const calls = [];
+    app.sandbox.fetch = (url, opts) => {
+      calls.push(String(url));
+      return new Promise((res) => { release = () => res(makeRes({ ok: true })); });
+    };
+    const a = tb.classifyPending(p.id, "someday", "", "");
+    const b = tb.classifyPending(p.id, "someday", "", "");
+    check("P3 잠금 중 두 번째 클릭은 요청하지 않음", calls.length === 1, calls);
+    check("P3 잠금 중 버튼 disabled·저장 중 표시",
+      app.els.askList.innerHTML.indexOf("저장 중") !== -1 && app.els.askList.innerHTML.indexOf("disabled") !== -1);
+    check("P3 두 번째 호출은 false", (await b) === false);
+    release();
+    await a;
+    check("P3 성공하면 카드 제거", tb.pendingItems().length === 0, tb.pendingItems());
+    check("P3 확인 필요 카드 숨김", app.els.askCard.hidden === true);
+  }
+
+  /* --- 원클릭: 언젠가 / 아이디어 --- */
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    const f = apiFetch([{ match: "/api/classify", res: () => makeRes({ ok: true, notionPageId: "pg" }) }]);
+    app.sandbox.fetch = f;
+    const p1 = tb.addPending("언젠가 할 일");
+    await tb.classifyPending(p1.id, "someday", "", "");
+    check("P4 언젠가 원클릭 body", (lastBody(f.calls, "/api/classify") || {}).action === "someday" &&
+      (lastBody(f.calls, "/api/classify") || {}).text === "언젠가 할 일", lastBody(f.calls, "/api/classify"));
+    const p2 = tb.addPending("떠오른 아이디어");
+    await tb.classifyPending(p2.id, "idea", "", "");
+    check("P4 아이디어 원클릭 body", (lastBody(f.calls, "/api/classify") || {}).action === "idea");
+    check("P4 두 카드 모두 사라짐", tb.pendingItems().length === 0, tb.pendingItems());
+  }
+
+  /* --- 언제 할거야? → 날짜 선택 → schedule --- */
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    const f = apiFetch([{ match: "/api/classify", res: () => makeRes({ ok: true, notionPageId: "pg", calendarEventId: "ev" }) }]);
+    app.sandbox.fetch = f;
+    const p = tb.addPending("치과 예약");
+    tb.openPendPicker(p.id);
+    check("P5 날짜 선택기 열림(기본 오늘·시간 비어 있음)",
+      tb.getPendPicker() && tb.getPendPicker().id === p.id && tb.getPendPicker().date === tb.kstToday() &&
+      tb.getPendPicker().time === "", tb.getPendPicker());
+    check("P5 카드 안에 날짜·시간 입력", app.els.askList.innerHTML.indexOf('data-pform="' + p.id + '"') !== -1 &&
+      app.els.askList.innerHTML.indexOf('type="date"') !== -1 && app.els.askList.innerHTML.indexOf('type="time"') !== -1);
+    await tb.classifyPending(p.id, "schedule", "2026-12-24", "19:30");
+    const body = lastBody(f.calls, "/api/classify");
+    check("P5 schedule body 날짜·시간", body.action === "schedule" && body.date === "2026-12-24" && body.time === "19:30", body);
+    check("P5 성공하면 카드 제거", tb.pendingItems().length === 0 && tb.getPendPicker() === null);
+    check("P5 성공 후 오늘 일정·월간 달력 새로고침",
+      f.calls.filter((c) => c.url.indexOf("/api/cal") !== -1).length >= 2, f.calls.map((c) => c.url));
+  }
+
+  /* --- 부분 실패 → 다시 시도(partial 전달) --- */
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    let n = 0;
+    const f = apiFetch([{ match: "/api/classify", res: () => {
+      n += 1;
+      return n === 1
+        ? makeRes({ ok: false, error: "cal_write_failed", partial: { notionPageId: "pg-1", calendarEventId: "" } }, { status: 207 })
+        : makeRes({ ok: true, notionPageId: "pg-1", calendarEventId: "ev-1" });
+    } }]);
+    app.sandbox.fetch = f;
+    const p = tb.addPending("부분 실패 확인");
+    await tb.classifyPending(p.id, "schedule", "2026-12-25", "10:00");
+    const after = tb.findPending(p.id);
+    check("P6 부분 실패: 카드 유지", !!after && after.status === "error", after);
+    check("P6 부분 실패: partial 보관", after && after.partial.notionPageId === "pg-1", after && after.partial);
+    check("P6 부분 실패: 캘린더만 다시 넣는다는 안내", app.els.askList.innerHTML.indexOf("캘린더만 다시 넣어요") !== -1,
+      app.els.askList.innerHTML.slice(0, 400));
+    check("P6 다시 시도 버튼", app.els.askList.innerHTML.indexOf("data-pretry=\"" + p.id + "\"") !== -1);
+    tb.retryPending(p.id);
+    await new Promise((r) => setTimeout(r, 20));
+    const retryBody = lastBody(f.calls, "/api/classify");
+    check("P6 재시도는 성공한 노션을 건너뛴다(partial 전달)",
+      retryBody.partial && retryBody.partial.notionPageId === "pg-1", retryBody);
+    check("P6 재시도 성공 시 카드 제거", tb.pendingItems().length === 0, tb.pendingItems());
+  }
+
+  /* --- 기존 questions 와 함께 표시(호환) --- */
+  {
+    const app = createApp();
+    const tb = app.tb;
+    const Q2 = { id: "old-q", inboxId: null, text: "옛 질문", prompt: "어떻게?", options: ["오늘 할 일로"], answer: null, createdAt: daysAgo(1) };
+    tb.setDb({ updatedAt: now, inbox: [], done: [], calDone: {}, questions: [Q2] });
+    tb.addPending("새 카드");
+    tb.renderQuestions();
+    check("P7 확인 필요에 새 카드 + 기존 질문 함께",
+      app.els.askList.innerHTML.indexOf('data-pid="') !== -1 && app.els.askList.innerHTML.indexOf('data-qid="old-q"') !== -1,
+      app.els.askList.innerHTML.slice(0, 300));
+    check("P7 개수 2", app.els.askCount.textContent === 2, app.els.askCount.textContent);
+  }
+
+  /* ============================================================
+     5) 토요일 주간 점검
+     ============================================================ */
+
+  {
+    const app = createApp();
+    const tb = app.tb;
+    tb.setToday("2026-12-12");                 /* 토요일 */
+    tb.renderWeekly();
+    check("W1 토요일에는 주간 점검 보임", tb.isSaturday() === true && app.els.weekCard.hidden === false);
+    tb.setToday("2026-12-13");                 /* 일요일 */
+    tb.renderWeekly();
+    check("W1 일요일 00:00 이 지나면 숨김", tb.isSaturday() === false && app.els.weekCard.hidden === true);
+  }
+
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    tb.setToday("2026-12-12");
+    const f = apiFetch([
+      { match: "/api/someday/schedule", res: () => makeRes({ ok: true, notionUpdated: true, calendarEventId: "ev-w" }) },
+      { match: "/api/someday", res: () => makeRes({ ok: true, items: [
+        { id: "sp-1", title: "양옥관 컨셉 정리", url: "https://notion.so/sp-1", createdAt: "2026-12-01T00:00:00.000Z" },
+        { id: "sp-2", title: "요시코 캐릭터 정리", url: "https://notion.so/sp-2", createdAt: "2026-12-02T00:00:00.000Z" }
+      ] }) }
+    ]);
+    app.sandbox.fetch = f;
+    await tb.fetchSomeday(true);
+    check("W2 토요일 목록 로드", tb.getWeek().items.length === 2 && tb.getWeek().loaded === true, tb.getWeek());
+    check("W2 각 항목에 '언제 할거야?' 버튼",
+      (app.els.weekList.innerHTML.match(/data-wact="schedule"/g) || []).length === 2 &&
+      app.els.weekList.innerHTML.indexOf("양옥관 컨셉 정리") !== -1, app.els.weekList.innerHTML.slice(0, 300));
+    check("W2 개수 2", app.els.weekCount.textContent === 2);
+
+    tb.openWeekPicker("sp-1");
+    check("W2 날짜 선택기(기본 오늘)", tb.getWeekPicker() && tb.getWeekPicker().id === "sp-1" &&
+      tb.getWeekPicker().date === tb.kstToday());
+    await tb.scheduleSomeday("sp-1", "2026-12-17", "15:00");
+    const body = lastBody(f.calls, "/api/someday/schedule");
+    check("W2 schedule body(pageId/title/date/time)", body.pageId === "sp-1" && body.title === "양옥관 컨셉 정리" &&
+      body.date === "2026-12-17" && body.time === "15:00", body);
+    check("W2 성공한 항목은 목록에서 제거", tb.getWeek().items.map((x) => x.id).join(",") === "sp-2",
+      tb.getWeek().items.map((x) => x.id));
+    check("W2 성공 후 달력 새로고침", f.calls.filter((c) => c.url.indexOf("/api/cal") !== -1).length >= 2);
+  }
+
+  {
+    const app = createApp();
+    const tb = app.tb;
+    await fresh(app);
+    tb.setToday("2026-12-12");
+    let n = 0;
+    const f = apiFetch([
+      { match: "/api/someday/schedule", res: () => {
+        n += 1;
+        return n === 1
+          ? makeRes({ ok: false, error: "cal_write_failed", partial: { notionUpdated: true, calendarEventId: "" } }, { status: 207 })
+          : makeRes({ ok: true, notionUpdated: true, calendarEventId: "ev-r" });
+      } },
+      { match: "/api/someday", res: () => makeRes({ ok: true, items: [
+        { id: "sp-9", title: "주말에 할 일", url: "", createdAt: "2026-12-01T00:00:00.000Z" }
+      ] }) }
+    ]);
+    app.sandbox.fetch = f;
+    await tb.fetchSomeday(true);
+    await tb.scheduleSomeday("sp-9", "2026-12-18", "");
+    const it = tb.getWeek().items[0];
+    check("W3 주간 부분 실패: 항목 유지·오류 표시", it.status === "error" && it.partial.notionUpdated === true,
+      it);
+    check("W3 다시 시도 버튼", app.els.weekList.innerHTML.indexOf("data-wretry=\"sp-9\"") !== -1);
+    tb.retrySomeday("sp-9");
+    await new Promise((r) => setTimeout(r, 20));
+    check("W3 재시도는 partial(notionUpdated)을 전달",
+      (lastBody(f.calls, "/api/someday/schedule") || {}).partial.notionUpdated === true,
+      lastBody(f.calls, "/api/someday/schedule"));
+    check("W3 재시도 성공 시 목록에서 제거", tb.getWeek().items.length === 0, tb.getWeek().items);
+  }
+
+  {
+    const store = {};
+    const app1 = createApp(store);
+    app1.tb.setWeek({ items: [{ id: "c1", title: "캐시 항목", url: "", createdAt: "", status: "idle", error: "",
+      partial: { notionPageId: "", calendarEventId: "", notionUpdated: false }, date: "", time: "" }],
+      loaded: true, loading: false, error: null, fetchedAt: Date.now() });
+    app1.tb.saveWeekCache();
+    const app2 = createApp(store);
+    const ok = app2.tb.loadWeekCache();
+    check("W4 주간 목록 localStorage 캐시 복원", ok === true && app2.tb.getWeek().items.length === 1 &&
+      app2.tb.getWeek().items[0].title === "캐시 항목", app2.tb.getWeek());
   }
 
   /* ============================================================

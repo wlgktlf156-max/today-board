@@ -16,6 +16,8 @@
   var LS_BASE = "today-board-sync-base";
   var LS_PIN = "today-board-pin";
   var LS_CAL_CACHE = "today-board-cal-cache";
+  var LS_PENDING = "today-board-pending";
+  var LS_WEEK = "today-board-week";
   var LS_LEGACY_SESSION = "today-board-session";
   var LS_LEGACY_TOKEN = "today-board-token";
   var LS_LEGACY_TOKEN_EXP = "today-board-token-exp";
@@ -613,6 +615,354 @@
     saveDb();
   }
 
+  /* ============================================================
+     즉시 분류 카드(pending) — 담는 즉시 「확인 필요」에 뜨고
+     세 버튼(언제 할거야? / 언젠가 해야지 / 아이디어)으로 바로 보냅니다.
+     서버가 실패하거나 오프라인이어도 카드는 localStorage 에 남습니다.
+     ============================================================ */
+
+  var pending = [];
+  var pendPicker = null;      /* { id, date, time } — 한 번에 하나만 */
+  var busyIds = {};           /* 중복 클릭 잠금 (요청이 끝날 때까지) */
+
+  function normPartial(raw) {
+    raw = raw && typeof raw === "object" ? raw : {};
+    return {
+      notionPageId: String(raw.notionPageId || ""),
+      calendarEventId: String(raw.calendarEventId || ""),
+      notionUpdated: !!raw.notionUpdated
+    };
+  }
+
+  function normPending(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var text = String(raw.text == null ? "" : raw.text).trim();
+    if (!text) return null;
+    return {
+      id: String(raw.id || "").trim() || newId(),
+      text: text.slice(0, 500),
+      createdAt: toMs(raw.createdAt) || Date.now(),
+      status: raw.status === "error" ? "error" : "idle",   /* 다시 열면 잠금은 풉니다 */
+      error: String(raw.error || ""),
+      action: (raw.action === "someday" || raw.action === "idea") ? raw.action : "schedule",
+      partial: normPartial(raw.partial),
+      date: String(raw.date || ""),
+      time: String(raw.time || "")
+    };
+  }
+
+  function loadPending() {
+    var arr = [];
+    try { arr = JSON.parse(lsGet(LS_PENDING) || "[]"); } catch (e) { arr = []; }
+    pending = (Array.isArray(arr) ? arr : []).map(normPending).filter(Boolean);
+  }
+
+  function savePending() {
+    lsSet(LS_PENDING, JSON.stringify(pending));
+  }
+
+  function pendingItems() {
+    return pending.slice().sort(function (a, b) {
+      return (b.createdAt - a.createdAt) || b.id.localeCompare(a.id);
+    });
+  }
+
+  function findPending(id) {
+    for (var i = 0; i < pending.length; i++) {
+      if (pending[i].id === id) return pending[i];
+    }
+    return null;
+  }
+
+  function addPending(text) {
+    var t = String(text == null ? "" : text).trim();
+    if (!t) return null;
+    var it = {
+      id: newId(), text: t.slice(0, 500), createdAt: stamp(), status: "idle", error: "",
+      action: "schedule", partial: normPartial(null), date: "", time: ""
+    };
+    pending.unshift(it);
+    savePending();
+    return it;
+  }
+
+  function dropPending(id) {
+    pending = pending.filter(function (x) { return x.id !== id; });
+    if (pendPicker && pendPicker.id === id) pendPicker = null;
+    savePending();
+  }
+
+  function openPendPicker(id) {
+    var p = findPending(id);
+    if (!p || p.status === "busy") return;
+    if (pendPicker && pendPicker.id === id) { pendPicker = null; renderQuestions(); return; }
+    pendPicker = {
+      id: id,
+      date: validYmd(p.date) ? p.date : defaultPickDate(),
+      time: validHm(p.time) && p.time ? p.time : ""
+    };
+    renderQuestions();
+  }
+
+  function cancelPendPicker(id) {
+    if (!pendPicker) return;
+    if (id && pendPicker.id !== id) return;
+    pendPicker = null;
+    renderQuestions();
+  }
+
+  function classifyErrorText(j, action) {
+    var p = normPartial(j && j.partial);
+    if (p.notionPageId && !p.calendarEventId) {
+      return "노션에는 들어갔는데 캘린더에 못 넣었어요. 다시 시도하면 캘린더만 다시 넣어요.";
+    }
+    if (p.calendarEventId && !p.notionPageId) {
+      return "캘린더에는 들어갔는데 노션에 못 넣었어요. 다시 시도하면 노션만 다시 넣어요.";
+    }
+    if (action === "someday") return "「언젠가」로 저장하지 못했어요. 다시 시도해 주세요.";
+    if (action === "idea") return "아이디어로 저장하지 못했어요. 다시 시도해 주세요.";
+    return "저장하지 못했어요. 다시 시도해 주세요.";
+  }
+
+  /* 버튼 하나로 분류 — 성공하면 카드를 지우고, 실패하면 partial 을 남겨 재시도 */
+  function classifyPending(id, action, date, time) {
+    var p = findPending(id);
+    if (!p || p.status === "busy" || busyIds[id]) return Promise.resolve(false);
+    if (action === "schedule") {
+      if (!validYmd(date)) { toast("날짜를 골라 주세요"); return Promise.resolve(false); }
+      if (!validHm(time)) { toast("시간을 다시 골라 주세요"); return Promise.resolve(false); }
+    }
+
+    busyIds[id] = 1;
+    p.status = "busy";
+    p.error = "";
+    p.action = action;
+    if (action === "schedule") { p.date = date; p.time = String(time || ""); }
+    savePending();
+    renderQuestions();
+
+    var body = { text: p.text, action: action };
+    if (action === "schedule") {
+      body.date = date;
+      body.time = String(time || "");
+      var pr = p.partial || {};
+      if (pr.notionPageId || pr.calendarEventId) {
+        body.partial = { notionPageId: pr.notionPageId || "", calendarEventId: pr.calendarEventId || "" };
+      }
+    }
+
+    return postJson("/api/classify", body).then(function (j) {
+      if (j && j.ok === true) {
+        dropPending(id);
+        toast(action === "schedule" ? "일정에 넣었어요"
+          : action === "someday" ? "「언젠가」에 넣었어요" : "노션에 아이디어로 넣었어요");
+        renderQuestions();
+        renderHeader();
+        if (action === "schedule") refreshAfterWrite();
+        else if (isSaturday()) fetchSomeday(true);
+        return true;
+      }
+      p.status = "error";
+      p.partial = normPartial(j && j.partial);
+      p.error = classifyErrorText(j, action);
+      savePending();
+      renderQuestions();
+      return false;
+    }).catch(function (err) {
+      p.status = "error";
+      p.partial = normPartial(null);
+      p.error = (err && err.status === 401) ? "PIN 확인이 필요해요." : "연결하지 못했어요. 다시 시도해 주세요.";
+      savePending();
+      renderQuestions();
+      if (err && err.status === 401) handleUnauthorized();
+      return false;
+    }).then(function (r) {
+      delete busyIds[id];
+      return r;
+    });
+  }
+
+  function retryPending(id) {
+    var p = findPending(id);
+    if (!p || p.status === "busy" || busyIds[id]) return;
+    if (p.action === "schedule" && !validYmd(p.date)) { openPendPicker(id); return; }
+    classifyPending(id, p.action, p.date, p.time);
+  }
+
+  /* 분류 성공 뒤 오늘 일정·월간 달력을 바로 새로고침 */
+  function refreshAfterWrite() {
+    if (mode !== "cloud") return;
+    cal.loaded = false;
+    cal.error = null;
+    fetchCalendar();
+    fetchMonth(true);
+  }
+
+  /* ============================================================
+     토요일 「주간 점검」 — 노션의 「언젠가」를 이번 주 일정으로
+     ============================================================ */
+
+  var week = { items: [], loaded: false, loading: false, error: null, fetchedAt: 0 };
+  var weekPicker = null;      /* { id, title, date, time } */
+
+  function isSaturday() {
+    return weekdayOf(today || kstToday()) === 6;
+  }
+
+  function weekItems() {
+    return week.items.slice().sort(function (a, b) {
+      var x = a.createdAt || "", y = b.createdAt || "";
+      if (x === y) return String(a.title).localeCompare(String(b.title));
+      return x < y ? -1 : 1;
+    });
+  }
+
+  function loadWeekCache() {
+    var c = null;
+    try { c = JSON.parse(lsGet(LS_WEEK) || "null"); } catch (e) { c = null; }
+    if (!c || typeof c !== "object" || !Array.isArray(c.items)) return false;
+    week.items = c.items.filter(function (x) { return x && x.id; }).map(function (x) {
+      return {
+        id: String(x.id), title: String(x.title || "(제목 없음)"), url: String(x.url || ""),
+        createdAt: String(x.createdAt || ""), status: x.status === "error" ? "error" : "idle",
+        error: String(x.error || ""), partial: normPartial(x.partial),
+        date: String(x.date || ""), time: String(x.time || ""), action: "schedule"
+      };
+    });
+    week.fetchedAt = toMs(c.fetchedAt) || 0;
+    week.loaded = true;
+    return true;
+  }
+
+  function saveWeekCache() {
+    lsSet(LS_WEEK, JSON.stringify({ fetchedAt: week.fetchedAt, items: week.items }));
+  }
+
+  function fetchSomeday(force) {
+    if (mode !== "cloud" || !pin) return Promise.resolve();
+    if (week.loading) return Promise.resolve();
+    if (!force && week.loaded && Date.now() - week.fetchedAt < 30000) { renderWeekly(); return Promise.resolve(); }
+    week.loading = true;
+    week.error = null;
+    renderWeekly();
+    return api("/api/someday").then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || j.ok !== true || !Array.isArray(j.items)) throw new Error("bad_someday");
+      var failed = week.items.filter(function (x) { return x.status === "error"; });
+      var out = [];
+      j.items.forEach(function (x) {
+        if (!x || !x.id) return;
+        out.push({
+          id: String(x.id), title: String(x.title || "(제목 없음)"), url: String(x.url || ""),
+          createdAt: String(x.createdAt || ""), status: "idle", error: "",
+          partial: normPartial(null), date: "", time: "", action: "schedule"
+        });
+      });
+      /* 아직 캘린더에 못 넣은 항목은 서버 목록에서 빠져도 화면에 남겨 재시도 */
+      failed.forEach(function (f) {
+        if (!out.some(function (x) { return x.id === f.id; })) out.push(f);
+      });
+      week.items = out;
+      week.loaded = true;
+      week.loading = false;
+      week.error = null;
+      week.fetchedAt = Date.now();
+      saveWeekCache();
+      renderWeekly();
+      queueHeightSync();
+    }).catch(function (err) {
+      week.loading = false;
+      week.error = err;
+      week.loaded = true;
+      renderWeekly();
+      if (err && err.status === 401) handleUnauthorized();
+    });
+  }
+
+  function openWeekPicker(id) {
+    var it = null;
+    for (var i = 0; i < week.items.length; i++) {
+      if (week.items[i].id === id) { it = week.items[i]; break; }
+    }
+    if (!it || it.status === "busy" || busyIds["w-" + id]) return;
+    if (weekPicker && weekPicker.id === id) { weekPicker = null; renderWeekly(); return; }
+    weekPicker = {
+      id: id, title: it.title,
+      date: validYmd(it.date) ? it.date : defaultPickDate(),
+      time: validHm(it.time) && it.time ? it.time : ""
+    };
+    renderWeekly();
+  }
+
+  function cancelWeekPicker(id) {
+    if (!weekPicker) return;
+    if (id && weekPicker.id !== id) return;
+    weekPicker = null;
+    renderWeekly();
+  }
+
+  function scheduleSomeday(id, date, time) {
+    var it = null;
+    for (var i = 0; i < week.items.length; i++) {
+      if (week.items[i].id === id) { it = week.items[i]; break; }
+    }
+    if (!it || it.status === "busy" || busyIds["w-" + id]) return Promise.resolve(false);
+    if (!validYmd(date)) { toast("날짜를 골라 주세요"); return Promise.resolve(false); }
+    if (!validHm(time)) { toast("시간을 다시 골라 주세요"); return Promise.resolve(false); }
+
+    busyIds["w-" + id] = 1;
+    it.status = "busy";
+    it.error = "";
+    it.date = date;
+    it.time = String(time || "");
+    renderWeekly();
+
+    var body = { pageId: it.id, title: it.title, date: date, time: String(time || "") };
+    var pr = it.partial || {};
+    if (pr.notionUpdated || pr.calendarEventId) {
+      body.partial = { notionUpdated: !!pr.notionUpdated, calendarEventId: pr.calendarEventId || "" };
+    }
+
+    return postJson("/api/someday/schedule", body).then(function (j) {
+      if (j && j.ok === true) {
+        week.items = week.items.filter(function (x) { return x.id !== id; });
+        if (weekPicker && weekPicker.id === id) weekPicker = null;
+        saveWeekCache();
+        toast("이번 주 일정에 넣었어요");
+        renderWeekly();
+        refreshAfterWrite();
+        return true;
+      }
+      it.status = "error";
+      it.partial = normPartial(j && j.partial);
+      it.error = it.partial.calendarEventId
+        ? "노션은 일정으로 바꿨는데 캘린더에 못 넣었어요. 다시 시도하면 캘린더만 다시 넣어요."
+        : "노션에 일정으로 바꾸지 못했어요. 다시 시도해 주세요.";
+      saveWeekCache();
+      renderWeekly();
+      return false;
+    }).catch(function (err) {
+      it.status = "error";
+      it.error = (err && err.status === 401) ? "PIN 확인이 필요해요." : "연결하지 못했어요. 다시 시도해 주세요.";
+      saveWeekCache();
+      renderWeekly();
+      if (err && err.status === 401) handleUnauthorized();
+      return false;
+    }).then(function (r) {
+      delete busyIds["w-" + id];
+      return r;
+    });
+  }
+
+  function retrySomeday(id) {
+    var it = null;
+    for (var i = 0; i < week.items.length; i++) {
+      if (week.items[i].id === id) { it = week.items[i]; break; }
+    }
+    if (!it || busyIds["w-" + id]) return;
+    if (!validYmd(it.date)) { openWeekPicker(id); return; }
+    scheduleSomeday(id, it.date, it.time);
+  }
+
   /* ---- 확인 필요(questions) ---- */
 
   /* "날짜 정해서…" / "날짜 선택…" 선택지는 바로 제출하지 않고 날짜·시간 선택기를 펼칩니다 */
@@ -720,52 +1070,165 @@
     toast("답했어요 · " + q.answer);
   }
 
+  function pendingHtml(p) {
+    var busy = p.status === "busy";
+    var picker = (pendPicker && pendPicker.id === p.id) ? pendPicker : null;
+    var dis = busy ? " disabled" : "";
+    var html = '<div class="ask-item pend-item" data-pid="' + esc(p.id) + '">';
+    html += '<div class="ask-title">' + esc(p.text) + '</div>';
+    html += '<div class="pend-meta"><span class="t">' + esc(hm(iso(p.createdAt)) || "") + '</span>'
+      + (busy ? '<span class="saving">저장 중…</span>' : '') + '</div>';
+    html += '<div class="pend-opts">'
+      + '<button class="opt' + (picker ? " on" : "") + '" type="button" data-pact="schedule"' + dis + '>언제 할거야?</button>'
+      + '<button class="opt" type="button" data-pact="someday"' + dis + '>언젠가 해야지</button>'
+      + '<button class="opt" type="button" data-pact="idea"' + dis + '>아이디어</button>'
+      + '</div>';
+    if (picker) {
+      html += '<form class="ask-date" data-pform="' + esc(p.id) + '" autocomplete="off">'
+        + '<div class="ask-date-row">'
+        + '<label class="ask-date-field"><span>날짜</span>'
+        + '<input type="date" data-dfield="date" value="' + esc(picker.date) + '" required aria-label="날짜">'
+        + '</label>'
+        + '<label class="ask-date-field"><span>시간 <em>선택</em></span>'
+        + '<input type="time" data-dfield="time" value="' + esc(picker.time) + '" aria-label="시간(선택)">'
+        + '</label>'
+        + '</div>'
+        + '<div class="ask-date-acts">'
+        + '<button type="submit" class="ok">확인</button>'
+        + '<button type="button" class="cancel" data-pcancel="' + esc(p.id) + '">취소</button>'
+        + '</div>'
+        + '</form>';
+    }
+    if (p.status === "error") {
+      html += '<p class="pend-err">' + esc(p.error || "저장하지 못했어요. 다시 시도해 주세요.") + '</p>';
+    }
+    html += '<div class="pend-acts">';
+    if (p.status === "error") {
+      html += '<button class="mini" type="button" data-pretry="' + esc(p.id) + '">다시 시도</button>';
+    }
+    html += '<button class="mini ghost" type="button" data-pdel="' + esc(p.id) + '">지우기</button>';
+    html += '</div></div>';
+    return html;
+  }
+
+  function questionHtml(q) {
+    var picker = (askPicker && askPicker.qid === q.id) ? askPicker : null;
+    var html = '<div class="ask-item" data-qid="' + esc(q.id) + '">';
+    if (q.text) html += '<div class="ask-title">' + esc(q.text) + '</div>';
+    if (q.prompt) html += '<div class="ask-prompt">' + esc(q.prompt) + '</div>';
+    if (q.options && q.options.length) {
+      html += '<div class="ask-opts">';
+      q.options.forEach(function (o) {
+        var dateOpt = isDateOption(o);
+        html += '<button class="opt' + (dateOpt && picker ? " on" : "") + '" type="button" data-opt="' + esc(o) + '"'
+          + (dateOpt ? ' data-dateopt="1" aria-expanded="' + (picker ? "true" : "false") + '"' : "")
+          + '>' + esc(o) + '</button>';
+      });
+      html += '</div>';
+    }
+    if (picker) {
+      html += '<form class="ask-date" data-dform="' + esc(q.id) + '" autocomplete="off">'
+        + '<div class="ask-date-row">'
+        + '<label class="ask-date-field"><span>날짜</span>'
+        + '<input type="date" data-dfield="date" value="' + esc(picker.date) + '" required aria-label="날짜">'
+        + '</label>'
+        + '<label class="ask-date-field"><span>시간 <em>선택</em></span>'
+        + '<input type="time" data-dfield="time" value="' + esc(picker.time) + '" aria-label="시간(선택)">'
+        + '</label>'
+        + '</div>'
+        + '<div class="ask-date-acts">'
+        + '<button type="submit" class="ok">확인</button>'
+        + '<button type="button" class="cancel" data-dcancel="' + esc(q.id) + '">취소</button>'
+        + '</div>'
+        + '</form>';
+    }
+    html += '<form class="ask-form" data-qform="' + esc(q.id) + '" autocomplete="off">'
+      + '<input type="text" maxlength="200" enterkeyhint="done" placeholder="직접 입력" aria-label="답변 직접 입력">'
+      + '<button type="submit">저장</button>'
+      + '</form>';
+    html += '</div>';
+    return html;
+  }
+
   function renderQuestions() {
     var card = $("askCard"), box = $("askList");
     if (!card || !box) return;
-    var list = openQuestions();
+    var qs = openQuestions();
+    var ps = pendingItems();
     /* 답이 이미 끝났거나 원격에서 사라진 질문의 선택기는 접습니다 */
-    if (askPicker && !list.some(function (q) { return q.id === askPicker.qid; })) askPicker = null;
-    $("askCount").textContent = list.length;
-    card.hidden = !list.length;
-    if (!list.length) { box.innerHTML = ""; return; }
+    if (askPicker && !qs.some(function (q) { return q.id === askPicker.qid; })) askPicker = null;
+    if (pendPicker && !ps.some(function (p) { return p.id === pendPicker.id; })) pendPicker = null;
+    $("askCount").textContent = ps.length + qs.length;
+    card.hidden = !(ps.length + qs.length);
+    if (!ps.length && !qs.length) { box.innerHTML = ""; return; }
 
     var html = "";
-    list.forEach(function (q) {
-      var picker = (askPicker && askPicker.qid === q.id) ? askPicker : null;
-      html += '<div class="ask-item" data-qid="' + esc(q.id) + '">';
-      if (q.text) html += '<div class="ask-title">' + esc(q.text) + '</div>';
-      if (q.prompt) html += '<div class="ask-prompt">' + esc(q.prompt) + '</div>';
-      if (q.options && q.options.length) {
-        html += '<div class="ask-opts">';
-        q.options.forEach(function (o) {
-          var dateOpt = isDateOption(o);
-          html += '<button class="opt' + (dateOpt && picker ? " on" : "") + '" type="button" data-opt="' + esc(o) + '"'
-            + (dateOpt ? ' data-dateopt="1" aria-expanded="' + (picker ? "true" : "false") + '"' : "")
-            + '>' + esc(o) + '</button>';
-        });
-        html += '</div>';
-      }
+    ps.forEach(function (p) { html += pendingHtml(p); });
+    qs.forEach(function (q) { html += questionHtml(q); });
+    box.innerHTML = html;
+  }
+
+  /* 토요일 「주간 점검」 카드 */
+  function renderWeekly() {
+    var card = $("weekCard");
+    if (!card) return;
+    if (!isSaturday()) { card.hidden = true; return; }
+    card.hidden = false;
+
+    var box = $("weekList");
+    if (!box) return;
+    var items = weekItems();
+    var cnt = $("weekCount");
+    if (cnt) cnt.textContent = items.length;
+
+    if (mode !== "cloud") {
+      box.innerHTML = '<p class="empty">PIN을 넣으면 노션의 「언젠가」 목록을 불러와요.</p>';
+      return;
+    }
+    if (week.loading && !items.length) {
+      box.innerHTML = '<p class="empty">불러오는 중…</p>';
+      return;
+    }
+    if (week.error && !items.length) {
+      box.innerHTML = '<p class="empty">' + (week.error.status === 401 ? "PIN 확인이 필요해요." : "목록을 불러오지 못했어요.")
+        + '<br><span class="inline"><button class="mini" type="button" data-weekact="reload">다시 확인</button></span></p>';
+      return;
+    }
+    if (!items.length) {
+      box.innerHTML = '<p class="empty">밀려 있는 「언젠가」가 없어요. 이번 주는 깔끔해요.</p>';
+      return;
+    }
+
+    var html = "";
+    items.forEach(function (it) {
+      var busy = it.status === "busy";
+      var picker = (weekPicker && weekPicker.id === it.id) ? weekPicker : null;
+      var dis = busy ? " disabled" : "";
+      html += '<div class="ask-item week-item" data-wid="' + esc(it.id) + '">';
+      html += '<div class="ask-title">' + esc(it.title) + '</div>';
+      html += '<div class="pend-opts">'
+        + '<button class="opt' + (picker ? " on" : "") + '" type="button" data-wact="schedule"' + dis + '>언제 할거야?</button>'
+        + '</div>';
       if (picker) {
-        html += '<form class="ask-date" data-dform="' + esc(q.id) + '" autocomplete="off">'
+        html += '<form class="ask-date" data-wform="' + esc(it.id) + '" autocomplete="off">'
           + '<div class="ask-date-row">'
           + '<label class="ask-date-field"><span>날짜</span>'
-          + '<input type="date" data-dfield="date" value="' + esc(picker.date) + '" required aria-label="날짜">'
+          + '<input type="date" data-wfield="date" value="' + esc(picker.date) + '" required aria-label="날짜">'
           + '</label>'
           + '<label class="ask-date-field"><span>시간 <em>선택</em></span>'
-          + '<input type="time" data-dfield="time" value="' + esc(picker.time) + '" aria-label="시간(선택)">'
+          + '<input type="time" data-wfield="time" value="' + esc(picker.time) + '" aria-label="시간(선택)">'
           + '</label>'
           + '</div>'
           + '<div class="ask-date-acts">'
           + '<button type="submit" class="ok">확인</button>'
-          + '<button type="button" class="cancel" data-dcancel="' + esc(q.id) + '">취소</button>'
+          + '<button type="button" class="cancel" data-wcancel="' + esc(it.id) + '">취소</button>'
           + '</div>'
           + '</form>';
       }
-      html += '<form class="ask-form" data-qform="' + esc(q.id) + '" autocomplete="off">'
-        + '<input type="text" maxlength="200" enterkeyhint="done" placeholder="직접 입력" aria-label="답변 직접 입력">'
-        + '<button type="submit">저장</button>'
-        + '</form>';
+      if (it.status === "error") {
+        html += '<p class="pend-err">' + esc(it.error || "일정으로 바꾸지 못했어요. 다시 시도해 주세요.") + '</p>';
+        html += '<div class="pend-acts"><button class="mini" type="button" data-wretry="' + esc(it.id) + '">다시 시도</button></div>';
+      }
       html += '</div>';
     });
     box.innerHTML = html;
@@ -828,6 +1291,29 @@
         throw e;
       }
       return r;
+    });
+  }
+
+  /* POST + JSON — 실패 응답(207·502)의 partial 도 읽어야 해서 api() 대신 직접 파싱합니다 */
+  function postJson(path, body) {
+    if (!WORKER) return Promise.reject(new Error("no_worker"));
+    return fetch(WORKER + path, {
+      method: "POST",
+      headers: { "X-App-Pin": pin, "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify(body),
+      cache: "no-store"
+    }).then(function (r) {
+      if (r.status === 401) throw authError();
+      return r.text().then(function (txt) {
+        var j = null;
+        try { j = JSON.parse(txt); } catch (e) { j = null; }
+        if (!j) {
+          var err = new Error("http_" + r.status);
+          err.status = r.status;
+          throw err;
+        }
+        return j;
+      });
     });
   }
 
@@ -1119,6 +1605,7 @@
   function renderAll() {
     renderHeader();
     renderQuestions();
+    renderWeekly();
     renderInbox();
     renderEvents();
     renderCalendar();
@@ -1131,11 +1618,11 @@
     if (dl) dl.textContent = dateLabel(today);
     var cl = $("calDateLabel");
     if (cl) cl.textContent = dateLabel(today);
-    var n = inboxItems().length;
+    var n = pendingItems().length + openQuestions().length;
     var sl = $("subLabel");
     if (sl) sl.textContent = n
-      ? "아직 정리 안 된 " + n + "건 · 밤 11시에 피클이 노션으로 옮겨요"
-      : "떠오르는 대로 적어 두면 피클이 밤에 정리해요";
+      ? "확인 필요 " + n + "건 · 버튼으로 바로 노션·캘린더에 넣어요"
+      : "떠오르는 대로 적으면 바로 정리할 수 있어요";
   }
 
   function renderChrome() {
@@ -1163,7 +1650,7 @@
     $("inboxCount").textContent = items.length;
 
     if (!items.length) {
-      box.innerHTML = '<p class="empty">아직 담긴 게 없어요.<br>위 칸에 떠오른 것을 그냥 적어 두세요.</p>';
+      box.innerHTML = '<p class="empty">여기엔 남은 게 없어요.<br>위 칸에 적으면 「확인 필요」에 바로 떠요.</p>';
       return;
     }
     var html = "";
@@ -1339,13 +1826,13 @@
     if (!el) return;
     var v = String(el.value || "").trim();
     if (!v) { try { el.focus(); } catch (e) {} return; }
-    addItem(v.replace(/[ \t]*\n[ \t]*/g, " "));
+    addPending(v.replace(/[ \t]*\n[ \t]*/g, " "));
     el.value = "";
     autosize();
-    renderInbox();
+    renderQuestions();
     renderHeader();
-    fade($("inboxList"));
-    schedulePush();
+    fade($("askList"));
+    queueHeightSync();
     try { el.focus(); } catch (e) {}
   }
 
@@ -1358,8 +1845,8 @@
   function gateMessage() {
     var msg = $("gateMsg"), fine = $("gateFine");
     if (msg) msg.innerHTML = "한 번만 <b>앱 PIN</b>을 넣으면, 그 뒤로는 묻지 않고 바로 열립니다. "
-      + "수집한 내용은 드라이브의 TodayBoard 파일에 저장돼 아이폰·맥북에서 같게 보입니다.";
-    if (fine) fine.textContent = "구글 로그인은 필요 없습니다. PIN은 이 기기에만 저장됩니다.";
+      + "적은 글은 이 기기에 남고, 버튼을 누르면 노션·구글 캘린더로 바로 들어갑니다.";
+    if (fine) fine.textContent = "구글·노션 로그인은 필요 없습니다. PIN은 이 기기에만 저장됩니다.";
   }
 
   function openGate() {
@@ -1401,6 +1888,7 @@
     if (force || pager.index === 1 || !calm.loaded || Date.now() - calm.fetchedAt > 300000) {
       jobs.push(fetchMonth(!!force));
     }
+    if (isSaturday()) jobs.push(fetchSomeday(!!force));
     return Promise.all(jobs);
   }
 
@@ -1619,6 +2107,29 @@
   var askBox = $("askList");
   if (askBox) {
     askBox.addEventListener("click", function (e) {
+      var pick = e.target.closest ? e.target.closest.bind(e.target) : null;
+      /* 즉시 분류 카드 — 세 버튼 */
+      var pdel = pick ? pick("button[data-pdel]") : null;
+      if (pdel) {
+        var did = pdel.getAttribute("data-pdel");
+        if (did) { dropPending(did); renderQuestions(); renderHeader(); queueHeightSync(); toast("지웠어요"); }
+        return;
+      }
+      var pretry = pick ? pick("button[data-pretry]") : null;
+      if (pretry) { retryPending(pretry.getAttribute("data-pretry")); return; }
+      var pcancel = pick ? pick("button[data-pcancel]") : null;
+      if (pcancel) { cancelPendPicker(pcancel.getAttribute("data-pcancel")); return; }
+      var pact = pick ? pick("button[data-pact]") : null;
+      if (pact) {
+        var pcard = pact.closest ? pact.closest(".ask-item") : null;
+        var pid = pcard && pcard.getAttribute("data-pid");
+        if (!pid) return;
+        var act = pact.getAttribute("data-pact") || "";
+        if (act === "schedule") { openPendPicker(pid); return; }
+        classifyPending(pid, act, "", "");
+        return;
+      }
+
       /* 날짜 선택기 취소 */
       var cancel = e.target.closest ? e.target.closest("button[data-dcancel]") : null;
       if (cancel) {
@@ -1640,10 +2151,17 @@
        (iOS 사파리는 날짜·시간 입력에서 change 만 보내는 경우가 있습니다) */
     function rememberPick(e) {
       var t = e.target;
-      if (!t || !t.getAttribute || !askPicker) return;
+      if (!t || !t.getAttribute) return;
+      var field = t.getAttribute("data-dfield") || t.getAttribute("data-wfield");
+      if (!field) return;
+      var pf = t.closest ? t.closest("form[data-pform]") : null;
+      if (pf && pendPicker && pf.getAttribute("data-pform") === pendPicker.id) {
+        if (field === "date") pendPicker.date = t.value;
+        else if (field === "time") pendPicker.time = t.value;
+        return;
+      }
       var f = t.closest ? t.closest("form[data-dform]") : null;
-      if (!f || f.getAttribute("data-dform") !== askPicker.qid) return;
-      var field = t.getAttribute("data-dfield");
+      if (!f || !askPicker || f.getAttribute("data-dform") !== askPicker.qid) return;
       if (field === "date") askPicker.date = t.value;
       else if (field === "time") askPicker.time = t.value;
     }
@@ -1651,6 +2169,20 @@
     askBox.addEventListener("change", rememberPick);
 
     askBox.addEventListener("submit", function (e) {
+      var pf = e.target.closest ? e.target.closest("form[data-pform]") : null;
+      if (pf) {
+        e.preventDefault();
+        var pid = pf.getAttribute("data-pform");
+        var pdi = pf.querySelector('input[data-dfield="date"]');
+        var pti = pf.querySelector('input[data-dfield="time"]');
+        var pd = pdi ? pdi.value : "";
+        var pt = pti ? pti.value : "";
+        var p = findPending(pid);
+        if (p) { p.date = pd; p.time = pt; }
+        pendPicker = null;
+        classifyPending(pid, "schedule", pd, pt);
+        return;
+      }
       var df = e.target.closest ? e.target.closest("form[data-dform]") : null;
       if (df) {
         e.preventDefault();
@@ -1666,6 +2198,63 @@
       var qid = f.getAttribute("data-qform");
       var input = f.querySelector("input");
       submitAnswer(qid, input ? input.value : "");
+    });
+  }
+
+  /* ---- 토요일 주간 점검 ---- */
+  var weekBox = $("weekList");
+  if (weekBox) {
+    weekBox.addEventListener("click", function (e) {
+      var pick = e.target.closest ? e.target.closest.bind(e.target) : null;
+      var reload = pick ? pick("button[data-weekact='reload']") : null;
+      if (reload) { fetchSomeday(true); return; }
+      var wretry = pick ? pick("button[data-wretry]") : null;
+      if (wretry) { retrySomeday(wretry.getAttribute("data-wretry")); return; }
+      var wcancel = pick ? pick("button[data-wcancel]") : null;
+      if (wcancel) { cancelWeekPicker(wcancel.getAttribute("data-wcancel")); return; }
+      var b = pick ? pick("button[data-wact]") : null;
+      if (!b) return;
+      var item = b.closest(".ask-item");
+      var wid = item && item.getAttribute("data-wid");
+      if (wid) openWeekPicker(wid);
+    });
+
+    weekBox.addEventListener("input", function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute || !weekPicker) return;
+      var f = t.closest ? t.closest("form[data-wform]") : null;
+      if (!f || f.getAttribute("data-wform") !== weekPicker.id) return;
+      var field = t.getAttribute("data-wfield");
+      if (field === "date") weekPicker.date = t.value;
+      else if (field === "time") weekPicker.time = t.value;
+    });
+
+    weekBox.addEventListener("change", function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute || !weekPicker) return;
+      var f = t.closest ? t.closest("form[data-wform]") : null;
+      if (!f || f.getAttribute("data-wform") !== weekPicker.id) return;
+      var field = t.getAttribute("data-wfield");
+      if (field === "date") weekPicker.date = t.value;
+      else if (field === "time") weekPicker.time = t.value;
+    });
+
+    weekBox.addEventListener("submit", function (e) {
+      var f = e.target.closest ? e.target.closest("form[data-wform]") : null;
+      if (!f) return;
+      e.preventDefault();
+      var wid = f.getAttribute("data-wform");
+      var di = f.querySelector('input[data-wfield="date"]');
+      var ti = f.querySelector('input[data-wfield="time"]');
+      var d = di ? di.value : "";
+      var t = ti ? ti.value : "";
+      var it = null;
+      for (var i = 0; i < week.items.length; i++) {
+        if (week.items[i].id === wid) { it = week.items[i]; break; }
+      }
+      if (it) { it.date = d; it.time = t; }
+      weekPicker = null;
+      scheduleSomeday(wid, d, t);
     });
   }
 
@@ -1813,6 +2402,8 @@
 
   loadDb();
   loadBase();
+  loadPending();
+  loadWeekCache();
   if (!calm.month) calm.month = currentMonth();
   loadMonthCache();
   /* 달이 바뀌었으면 늘 오늘 기준 달로 열립니다(기본 선택: 오늘). */
