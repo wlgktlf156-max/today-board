@@ -134,10 +134,13 @@
        "calDone": { "YYYY-MM-DD": { "<eventId>": { "done": true, "updatedAt": "ISO" } } },
        "questions": [ { "id": "uuid", "inboxId": "원본 inbox id 또는 null", "text": "병원 가기",
                         "prompt": "며칠 일정으로 잡을까요?", "options": ["내일", "이번 주말"],
-                        "answer": null, "createdAt": "ISO", "answeredAt": null } ] }
+                        "answer": null, "createdAt": "ISO", "answeredAt": null } ],
+       "deletedIds": [ { "id": "uuid", "deletedAt": "ISO" } ] }
+       deletedIds 는 삭제 딱지(tombstone)입니다. 여기 있는 id 는 기기가 어느 쪽에서
+       보든 inbox·done 어디에도 되살아나지 않습니다. 30일 지난 딱지는 정리합니다.
      ============================================================ */
 
-  var db = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [] };
+  var db = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [], deletedIds: [] };
   var today = kstToday();
 
   function normItem(raw) {
@@ -177,9 +180,27 @@
     };
   }
 
+  /* 삭제 딱지 목록 — 문자열 id 와 {id, deletedAt} 둘 다 받습니다 */
+  function normDeleted(raw) {
+    var out = [], seen = {};
+    (Array.isArray(raw) ? raw : []).forEach(function (v) {
+      var id = "", at = 0;
+      if (v && typeof v === "object") {
+        id = String(v.id == null ? "" : v.id).trim();
+        at = toMs(v.deletedAt) || toMs(v.deleted) || 0;
+      } else {
+        id = String(v == null ? "" : v).trim();
+      }
+      if (!id || seen[id]) return;
+      seen[id] = 1;
+      out.push({ id: id, deletedAt: at });
+    });
+    return out;
+  }
+
   /* 예전 형식(할 일 목록: days{...} 또는 todos[]) → 수집함으로 옮겨 담기 */
   function fromLegacy(raw) {
-    var out = { updatedAt: raw.updatedAt || 0, inbox: [], done: [], calDone: {}, questions: [] };
+    var out = { updatedAt: raw.updatedAt || 0, inbox: [], done: [], calDone: {}, questions: [], deletedIds: [] };
 
     if (Array.isArray(raw.todos)) {
       raw.todos.forEach(function (t) {
@@ -216,7 +237,7 @@
   }
 
   function normalizeDb(raw) {
-    var out = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [] };
+    var out = { updatedAt: 0, inbox: [], done: [], calDone: {}, questions: [], deletedIds: [] };
     if (!raw || typeof raw !== "object") return out;
 
     if (!Array.isArray(raw.inbox) && (Array.isArray(raw.todos) || (raw.days && typeof raw.days === "object"))) {
@@ -225,16 +246,22 @@
 
     out.updatedAt = toMs(raw.updatedAt);
 
+    /* 삭제 딱지가 있는 id 는 어떤 배열에도 남기지 않습니다 */
+    var tombstones = normDeleted(raw.deletedIds);
+    out.deletedIds = tombstones;
+    var dead = {};
+    tombstones.forEach(function (t) { dead[t.id] = 1; });
+
     var seen = {};
     (Array.isArray(raw.inbox) ? raw.inbox : []).forEach(function (it) {
       var t = normItem(it);
-      if (!t || seen[t.id]) return;
+      if (!t || seen[t.id] || dead[t.id]) return;
       seen[t.id] = 1;
       out.inbox.push(t);
     });
     (Array.isArray(raw.done) ? raw.done : []).forEach(function (it) {
       var t = normItem(it);
-      if (!t || seen[t.id]) return;
+      if (!t || seen[t.id] || dead[t.id]) return;
       seen[t.id] = 1;
       if (!t.processedAt) t.processedAt = t.createdAt;
       out.done.push(t);
@@ -286,6 +313,14 @@
         processedAt: t.processedAt ? iso(t.processedAt) : null
       };
     }
+    var cut30 = shiftDate(kstToday(), -30);
+    var deletedIds = (db.deletedIds || []).filter(function (t) {
+      if (!t || !t.id) return false;
+      if (!t.deletedAt) return true;                       /* 시각을 모르는 딱지는 보존 */
+      return (iso(t.deletedAt) || "") >= cut30 + "T00:00:00.000Z";
+    }).sort(function (a, b) { return (b.deletedAt || 0) - (a.deletedAt || 0); }).map(function (t) {
+      return { id: t.id, deletedAt: iso(t.deletedAt) };
+    });
     var calDone = {};
     Object.keys(db.calDone).forEach(function (d) {
       var src = db.calDone[d], m = {};
@@ -311,7 +346,8 @@
       inbox: db.inbox.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(item),
       done: db.done.slice().sort(function (a, b) { return (b.processedAt || 0) - (a.processedAt || 0); }).map(item),
       calDone: calDone,
-      questions: db.questions.map(question)
+      questions: db.questions.map(question),
+      deletedIds: deletedIds
     };
   }
 
@@ -376,26 +412,47 @@
 
   function mergeDb(local, remote) {
     var L = normalizeDb(local), R = normalizeDb(remote);
-    var out = { updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0), inbox: [], done: [], calDone: {}, questions: [] };
+    var out = { updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0), inbox: [], done: [], calDone: {}, questions: [], deletedIds: [] };
     var seen = {};
 
+    /* 삭제 딱지: 이 기기·원격 양쪽 것을 합칩니다. 30일 지난 딱지는 버립니다. */
+    var keep30 = shiftDate(kstToday(), -30), tomb = {}, tombList = [];
+    [L.deletedIds, R.deletedIds].forEach(function (list) {
+      (list || []).forEach(function (t) {
+        if (!t || !t.id) return;
+        if (tomb[t.id]) {
+          if ((t.deletedAt || 0) > (tomb[t.id].deletedAt || 0)) tomb[t.id].deletedAt = t.deletedAt;
+          return;
+        }
+        if (t.deletedAt && (iso(t.deletedAt) || "") < keep30 + "T00:00:00.000Z") return;
+        var rec = { id: t.id, deletedAt: t.deletedAt || 0 };
+        tomb[t.id] = rec;
+        tombList.push(rec);
+      });
+    });
+    out.deletedIds = tombList;
+
     R.inbox.forEach(function (it) {
+      if (tomb[it.id]) { seen[it.id] = 1; return; }      /* 삭제된 항목은 원격에 있어도 버림 */
       seen[it.id] = 1;
       var mine = byId(L.inbox, it.id);
       if (!mine && baseIds.inbox[it.id]) return;          /* 이 기기에서 지운 항목 */
       out.inbox.push(mergeItem(it, mine));
     });
     L.inbox.forEach(function (it) {
+      if (tomb[it.id]) return;
       if (seen[it.id]) return;
       if (!byId(R.inbox, it.id) && baseIds.inbox[it.id]) return;   /* 다른 기기·피클이 옮긴 항목 */
       out.inbox.push(it);
     });
 
     R.done.forEach(function (it) {
+      if (tomb[it.id]) { seen[it.id] = 1; return; }
       seen[it.id] = 1;
       out.done.push(mergeItem(it, byId(L.done, it.id)));
     });
     L.done.forEach(function (it) {
+      if (tomb[it.id]) return;
       if (seen[it.id]) return;
       out.done.push(it);
     });
@@ -458,10 +515,21 @@
     return it;
   }
 
+  /* 삭제 딱지 남기기 — 기기마다 들고 있는 base 스냅샷과 무관하게 되살아나지 않게 */
+  function markDeleted(id) {
+    if (!id) return;
+    for (var i = 0; i < db.deletedIds.length; i++) {
+      if (db.deletedIds[i].id === id) { db.deletedIds[i].deletedAt = stamp(); return; }
+    }
+    db.deletedIds.push({ id: id, deletedAt: stamp() });
+  }
+
   function removeItem(id) {
     var before = db.inbox.length;
     db.inbox = db.inbox.filter(function (x) { return x.id !== id; });
-    if (db.inbox.length !== before) saveDb();
+    if (db.inbox.length === before) return;
+    markDeleted(id);
+    saveDb();
   }
 
   /* ---- 확인 필요(questions) ---- */

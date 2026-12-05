@@ -4,7 +4,7 @@
  * 코드 파일은 네트워크 우선이라, 배포한 수정이 다음 실행에 바로 반영됩니다.
  */
 
-const CACHE = "today-board-v6";
+const CACHE = "today-board-v7";
 const SHELL = [
   "./",
   "./index.html",

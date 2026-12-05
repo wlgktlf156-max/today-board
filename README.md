@@ -40,7 +40,7 @@
 | `app.js` | 상태 저장(localStorage), 워커 API 호출(일정·드라이브 동기화), 병합, PIN 게이트 |
 | `config.js` | 공개 설정 — `workerUrl` (서버 주소, 비밀 아님) |
 | `manifest.webmanifest` | 홈 화면 설치용 PWA 매니페스트 |
-| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v6` (API 응답은 캐시하지 않음) |
+| `sw.js` | 앱 껍데기 오프라인 캐시 `today-board-v7` (API 응답은 캐시하지 않음) |
 | `icon-192.png`, `icon-512.png` | 앱 아이콘 |
 
 ## 서버 API (Worker `today-board-auth`)
@@ -79,6 +79,9 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Head
     { "id": "9c7f....", "inboxId": "8f14e45f-...", "text": "병원 가기",
       "prompt": "며칠 일정으로 잡을까요?", "options": ["내일", "이번 주말", "날짜 없이 할 일"],
       "answer": null, "createdAt": "2026-12-04T14:00:00Z", "answeredAt": null }
+  ],
+  "deletedIds": [
+    { "id": "63a0b028-8dc9-46c9-b467-4fc46afe1ba9", "deletedAt": "2026-12-05T15:00:00Z" }
   ]
 }
 ```
@@ -87,6 +90,8 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Head
 - `done`: 피클이 처리한 것(`processedAt` 채워짐). 앱 화면에는 나오지 않습니다.
 - `calDone`: 날짜별 캘린더 일정 체크.
 - `questions`: 피클이 올린 **확인 필요** 질문. `answer`가 `null`이면 답변 대기.
+- `deletedIds`: **삭제 딱지**(tombstone). 여기 id가 있으면 `inbox`·`done` 어디에도 되살아나지 않습니다.
+  앱의 × 삭제, `tb.py del`, `tb.py tombstone <id>` 가 기록하고, 30일 지난 딱지는 자동 정리합니다.
 - `updatedAt`: 파일 전체를 마지막으로 고친 시각.
 
 ## 병합 규칙 (앱 ↔ 에이전트)
@@ -96,6 +101,8 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Head
 - 마지막으로 본 원격 항목 목록(`base`)을 브라우저에 기억해 두고 3방향으로 비교합니다.
 - `processedAt`이 채워진 항목은 화면에서 숨기고, 저장할 때 지우지 않습니다.
 - `done`은 30일, 처리된 `inbox` 항목은 120일이 지나면 파일에서 정리합니다.
+- `deletedIds`(삭제 딱지)에 있는 id는 병합 결과에서 항상 빠집니다. 이 기기의 `base` 스냅샷과
+  무관하게 동작하므로, 다른 기기가 늦게 올린 항목도 지운 채로 남습니다. 딱지는 30일 뒤 정리됩니다.
 - `questions`: 원격이 기준. `answeredAt`이 더 늦은 쪽이 이깁니다.
 - 예전 형식(`todos[]` 또는 `days{...}`) 데이터는 읽을 때 `inbox`로 옮깁니다.
 
@@ -103,4 +110,4 @@ CORS는 `https://wlgktlf156-max.github.io` 만 허용(`Access-Control-Allow-Head
 
 - 입력 즉시 `localStorage` → 1초 뒤 원격 병합 후 업로드(`PUT /api/state`).
 - GitHub Pages는 HTML을 약 10분간 캐시할 수 있어, `config.js`·`app.js` 수정은 최대 10분 뒤 반영될 수 있습니다.
-  `sw.js` 캐시는 `today-board-v5` 로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
+  `sw.js` 캐시는 `today-board-v7` 로 올렸으니, 각 기기에서 앱을 한 번 새로 열면 새 버전을 받습니다.
